@@ -1,0 +1,1068 @@
+#include <WiFi.h>
+#include <WiFiClientSecure.h>
+#include <WebServer.h>
+#include <Preferences.h>
+#include <Wire.h>
+#include "soc/soc.h"
+#include "soc/rtc_cntl_reg.h"
+
+/*
+ * Firmware ESP32 Sensor & IoT Gateway - Nha kinh Thong minh (PLC_House)
+ * Dong bo hoan toan voi so_do_dau_noi.html va PLC Siemens S7-1200 (192.168.0.2:502)
+ *
+ * SO DO CHAN ESP32 DEVKIT V1 (KHONG CAN THU VIEN NGOAI):
+ * - DHT22 #1 (Trong nha kinh): GPIO 4   (VCC -> 3.3V, GND -> GND)
+ * - DHT22 #2 (Ngoai / Vung 2): GPIO 18  (VCC -> 3.3V, GND -> GND)
+ * - BH1750FVI (Anh sang I2C):  SDA = GPIO 21, SCL = GPIO 22, ADDR -> GND (0x23), VCC -> 3.3V
+ * - Do am dat dien dung V2.0:  GPIO 34 (ADC1) (BAT BUOC VCC -> 3.3V de bao ve ESP32!)
+ * - Nguon ESP32:               5V (tu Buck 5V vao VIN hoac cap USB) | GND noi chung 0V (M)
+ * - LED trang thai onboard:    GPIO 2
+ */
+
+// ==================== CAU HINH CHAN CAM BIEN ====================
+const uint8_t PIN_DHT1       = 4;   // DHT22 #1 (Trong nha)
+const uint8_t PIN_DHT2       = 18;  // DHT22 #2 (Ngoai / Vung 2)
+const uint8_t PIN_I2C_SDA    = 21;  // BH1750 SDA
+const uint8_t PIN_I2C_SCL    = 22;  // BH1750 SCL
+const uint8_t PIN_SOIL_ADC   = 34;  // Soil Moisture V1.2/V2.0 AOUT (ADC1_CH6, 3.3V)
+const uint8_t PIN_STATUS_LED = 2;   // LED onboard ESP32
+
+// ==================== THAM SO MAC DINH & HIEU CHUAN ====================
+uint16_t soilDryRaw = 3200; // Gia tri ADC khi cam bien dat de KHO ngoai khong khi
+uint16_t soilWetRaw = 1300; // Gia tri ADC khi nhung trong nuoc / dat bao hoa
+
+Preferences prefs;
+WebServer webServer(80);
+WiFiClient plcClient;
+WiFiClient mqttClient;
+
+String wifiSsid       = "";
+String wifiPass       = "";
+String plcIp          = "192.168.0.2";
+uint16_t plcPort      = 502;
+uint8_t plcUnitId     = 1;
+bool plcSyncEnabled   = true;
+
+// Cau hinh IoT tu xa (tuy chon, de trong neu chi chay noi bo)
+String mqttHost       = "";
+uint16_t mqttPort     = 1883;
+String mqttTopic      = "plc_house/telemetry";
+String tgToken        = "";
+String tgChatId       = "";
+
+const char* AP_SSID   = "ESP32-HOUSE-SETUP";
+const char* AP_PASS   = "12345678";
+
+// ==================== BIEN DU LIEU CAM BIEN & PLC ====================
+struct SensorData {
+  float temp1 = 0.0f;
+  float hum1  = 0.0f;
+  bool  dht1Ok = false;
+
+  float temp2 = 0.0f;
+  float hum2  = 0.0f;
+  bool  dht2Ok = false;
+
+  uint16_t lux = 0;
+  bool  bh1750Ok = false;
+  uint8_t bh1750Addr = 0x23;
+
+  uint16_t soilRaw = 0;
+  uint8_t  soilPct = 0;
+  bool  soilOk = false;
+} sensors;
+
+bool plcConnected         = false;
+uint16_t plcOutputsReg    = 0;   // HR[10]
+uint16_t plcAlarmsReg     = 0;   // HR[11]
+uint16_t plcPiPct         = 0;   // HR[12] (0..100%)
+int16_t  plcTempDiff10    = 0;   // HR[13] ((T2 - T1)*10)
+int16_t  plcTargetTemp10  = 280; // HR[14] (Target*10)
+uint16_t plcInBandPct10   = 0;   // HR[15] (%*10)
+
+// ==================== RING BUFFER LICH SU (CSV & DO THI) ====================
+const int HIST_CAP = 360; // 360 mau x 10s = 60 phut du lieu
+struct HistSample {
+  uint32_t sec;
+  int16_t  t1_10;
+  uint16_t h1_10;
+  int16_t  t2_10;
+  uint16_t h2_10;
+  uint16_t lux;
+  uint8_t  soil;
+  uint8_t  piPct;
+  uint16_t outReg;
+  uint16_t almReg;
+  uint16_t inBand10;
+};
+HistSample histBuf[HIST_CAP];
+int histHead  = 0;
+int histCount = 0;
+
+uint16_t plcTxId             = 1;
+uint16_t hbCounter           = 0;
+unsigned long lastSensorMs   = 0;
+unsigned long lastPlcPollMs  = 0;
+unsigned long lastPlcRetryMs = 0;
+unsigned long lastWifiTryMs  = 0;
+unsigned long lastHbMs       = 0;
+unsigned long lastLogMs      = 0;
+unsigned long lastHistMs     = 0;
+unsigned long lastMqttMs     = 0;
+unsigned long lastTgMs       = 0;
+uint16_t prevAlarmNotified   = 0;
+
+const unsigned long SENSOR_INTERVAL_MS     = 2000;
+const unsigned long PLC_POLL_INTERVAL_MS   = 500;
+const unsigned long PLC_RETRY_BACKOFF_MS   = 3000;
+const unsigned long WIFI_RETRY_INTERVAL_MS = 15000;
+const unsigned long HIST_INTERVAL_MS       = 10000;
+const unsigned long MQTT_INTERVAL_MS       = 10000;
+
+String serialBuffer = "";
+portMUX_TYPE dhtMux = portMUX_INITIALIZER_UNLOCKED;
+
+// ==================== DOC DHT22 KHONG CAN THU VIEN NGOAI ====================
+uint32_t waitPulseLevel(uint8_t pin, int level, uint32_t timeoutUs) {
+  uint32_t start = micros();
+  while (digitalRead(pin) == level) {
+    if ((uint32_t)(micros() - start) >= timeoutUs) return 0;
+  }
+  return (uint32_t)(micros() - start);
+}
+
+bool readDHT22(uint8_t pin, float &outTemp, float &outHum) {
+  uint8_t data[5] = {0, 0, 0, 0, 0};
+
+  pinMode(pin, OUTPUT);
+  digitalWrite(pin, LOW);
+  delayMicroseconds(1200);
+  digitalWrite(pin, HIGH);
+  delayMicroseconds(30);
+  pinMode(pin, INPUT_PULLUP);
+
+  bool ok = false;
+  portENTER_CRITICAL(&dhtMux);
+  if (waitPulseLevel(pin, HIGH, 100) &&
+      waitPulseLevel(pin, LOW, 120) &&
+      waitPulseLevel(pin, HIGH, 120)) {
+    ok = true;
+    for (int i = 0; i < 40; i++) {
+      if (waitPulseLevel(pin, LOW, 85) == 0) {
+        ok = false;
+        break;
+      }
+      uint32_t highUs = waitPulseLevel(pin, HIGH, 110);
+      if (highUs == 0) {
+        ok = false;
+        break;
+      }
+      data[i / 8] <<= 1;
+      if (highUs > 45) data[i / 8] |= 1;
+    }
+  }
+  portEXIT_CRITICAL(&dhtMux);
+
+  if (!ok) return false;
+
+  uint8_t sum = (uint8_t)(data[0] + data[1] + data[2] + data[3]);
+  if (sum != data[4]) return false;
+
+  uint16_t rawH = ((uint16_t)data[0] << 8) | data[1];
+  uint16_t rawT = ((uint16_t)(data[2] & 0x7F) << 8) | data[3];
+  float hum = rawH * 0.1f;
+  float temp = rawT * 0.1f;
+  if (data[2] & 0x80) temp = -temp;
+
+  if (hum < 0.0f || hum > 100.0f || temp < -40.0f || temp > 80.0f) return false;
+  outHum = hum;
+  outTemp = temp;
+  return true;
+}
+
+// ==================== DOC BH1750FVI (I2C) ====================
+bool initBH1750(uint8_t &addrOut) {
+  uint8_t addrs[2] = {0x23, 0x5C};
+  for (int i = 0; i < 2; i++) {
+    Wire.beginTransmission(addrs[i]);
+    Wire.write(0x01);
+    if (Wire.endTransmission() == 0) {
+      delay(10);
+      Wire.beginTransmission(addrs[i]);
+      Wire.write(0x10);
+      if (Wire.endTransmission() == 0) {
+        addrOut = addrs[i];
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+bool readBH1750(uint8_t &addr, uint16_t &luxOut) {
+  Wire.beginTransmission(addr);
+  if (Wire.endTransmission() != 0) {
+    if (!initBH1750(addr)) return false;
+    delay(130);
+  }
+  if (Wire.requestFrom((int)addr, 2) != 2) return false;
+  uint8_t hi = Wire.read();
+  uint8_t lo = Wire.read();
+  uint16_t raw = ((uint16_t)hi << 8) | lo;
+  float lx = raw / 1.2f;
+  if (lx > 65535.0f) lx = 65535.0f;
+  luxOut = (uint16_t)(lx + 0.5f);
+  return true;
+}
+
+// ==================== DOC DO AM DAT V1.2/V2.0 (GPIO 34) ====================
+void readSoilSensor(uint16_t &rawOut, uint8_t &pctOut, bool &okOut) {
+  uint32_t sum = 0;
+  const int SAMPLES = 16;
+  for (int i = 0; i < SAMPLES; i++) {
+    sum += analogRead(PIN_SOIL_ADC);
+    delayMicroseconds(200);
+  }
+  rawOut = (uint16_t)(sum / SAMPLES);
+  okOut = (rawOut > 50 && rawOut < 4050);
+
+  if (soilDryRaw == soilWetRaw) {
+    pctOut = 0;
+    return;
+  }
+  long pct = map((long)rawOut, (long)soilDryRaw, (long)soilWetRaw, 0L, 100L);
+  pctOut = (uint8_t)constrain(pct, 0L, 100L);
+}
+
+void updateAllSensors() {
+  float t = 0, h = 0;
+  if (readDHT22(PIN_DHT1, t, h)) {
+    sensors.temp1 = t;
+    sensors.hum1 = h;
+    sensors.dht1Ok = true;
+  } else {
+    sensors.dht1Ok = false;
+  }
+
+  if (readDHT22(PIN_DHT2, t, h)) {
+    sensors.temp2 = t;
+    sensors.hum2 = h;
+    sensors.dht2Ok = true;
+  } else {
+    sensors.dht2Ok = false;
+  }
+
+  uint16_t lx = 0;
+  if (readBH1750(sensors.bh1750Addr, lx)) {
+    sensors.lux = lx;
+    sensors.bh1750Ok = true;
+  } else {
+    sensors.bh1750Ok = false;
+  }
+
+  readSoilSensor(sensors.soilRaw, sensors.soilPct, sensors.soilOk);
+}
+
+// ==================== LUU / NAP CAU HINH NVS ====================
+void loadSettings() {
+  prefs.begin("house", true);
+  wifiSsid       = prefs.getString("ssid", "");
+  wifiPass       = prefs.getString("pass", "");
+  plcIp          = prefs.getString("plcip", "192.168.0.2");
+  plcPort        = prefs.getUShort("plcport", 502);
+  plcUnitId      = prefs.getUChar("plcunit", 1);
+  plcSyncEnabled = prefs.getBool("plcsync", true);
+  soilDryRaw     = prefs.getUShort("soildry", 3200);
+  soilWetRaw     = prefs.getUShort("soilwet", 1300);
+  mqttHost       = prefs.getString("mqtthost", "");
+  mqttPort       = prefs.getUShort("mqttport", 1883);
+  mqttTopic      = prefs.getString("mqtttop", "plc_house/telemetry");
+  tgToken        = prefs.getString("tgtok", "");
+  tgChatId       = prefs.getString("tgchat", "");
+  prefs.end();
+}
+
+void saveSettings() {
+  prefs.begin("house", false);
+  prefs.putString("ssid", wifiSsid);
+  prefs.putString("pass", wifiPass);
+  prefs.putString("plcip", plcIp);
+  prefs.putUShort("plcport", plcPort);
+  prefs.putUChar("plcunit", plcUnitId);
+  prefs.putBool("plcsync", plcSyncEnabled);
+  prefs.putUShort("soildry", soilDryRaw);
+  prefs.putUShort("soilwet", soilWetRaw);
+  prefs.putString("mqtthost", mqttHost);
+  prefs.putUShort("mqttport", mqttPort);
+  prefs.putString("mqtttop", mqttTopic);
+  prefs.putString("tgtok", tgToken);
+  prefs.putString("tgchat", tgChatId);
+  prefs.end();
+}
+
+void startWifiConnection() {
+  WiFi.mode(WIFI_AP_STA);
+  WiFi.setTxPower(WIFI_POWER_15dBm); // Giam dinh dong RF tranh sut ap USB
+  WiFi.softAP(AP_SSID, AP_PASS);
+  if (wifiSsid.length() > 0) {
+    WiFi.begin(wifiSsid.c_str(), wifiPass.c_str());
+    Serial.print(F("WIFI_CONNECTING:"));
+    Serial.println(wifiSsid);
+  }
+}
+
+// ==================== MODBUS TCP CLIENT KET NOI S7-1200 ====================
+bool ensurePlcConnected() {
+  if (plcClient.connected()) {
+    plcConnected = true;
+    return true;
+  }
+  plcConnected = false;
+  unsigned long now = millis();
+  if (now - lastPlcRetryMs < PLC_RETRY_BACKOFF_MS) return false;
+  lastPlcRetryMs = now;
+
+  IPAddress ip;
+  if (!ip.fromString(plcIp)) return false;
+
+  if (plcClient.connect(ip, plcPort, 250)) {
+    plcClient.setTimeout(150);
+    plcConnected = true;
+    Serial.print(F("PLC_CONNECTED:"));
+    Serial.println(plcIp);
+    return true;
+  }
+  return false;
+}
+
+bool modbusReadExact(uint8_t *buf, size_t len, unsigned long timeoutMs = 150) {
+  unsigned long start = millis();
+  size_t got = 0;
+  while (got < len && (millis() - start) < timeoutMs) {
+    int avail = plcClient.available();
+    if (avail > 0) {
+      int r = plcClient.read(buf + got, len - got);
+      if (r > 0) got += (size_t)r;
+    } else {
+      delay(1);
+    }
+  }
+  return got == len;
+}
+
+bool modbusWriteMultipleRegisters(uint16_t startAddr, const uint16_t *regs, uint16_t qty) {
+  if (!ensurePlcConnected()) return false;
+  if (qty == 0 || qty > 32) return false;
+
+  uint8_t pkt[13 + 64];
+  uint16_t tx = plcTxId++;
+  uint16_t lenField = 7 + qty * 2;
+
+  pkt[0] = (tx >> 8) & 0xFF;
+  pkt[1] = tx & 0xFF;
+  pkt[2] = 0x00;
+  pkt[3] = 0x00;
+  pkt[4] = (lenField >> 8) & 0xFF;
+  pkt[5] = lenField & 0xFF;
+  pkt[6] = plcUnitId;
+  pkt[7] = 0x10;
+  pkt[8] = (startAddr >> 8) & 0xFF;
+  pkt[9] = startAddr & 0xFF;
+  pkt[10] = (qty >> 8) & 0xFF;
+  pkt[11] = qty & 0xFF;
+  pkt[12] = (uint8_t)(qty * 2);
+
+  for (uint16_t i = 0; i < qty; i++) {
+    pkt[13 + i * 2]     = (regs[i] >> 8) & 0xFF;
+    pkt[13 + i * 2 + 1] = regs[i] & 0xFF;
+  }
+
+  while (plcClient.available()) plcClient.read();
+  size_t totalLen = 13 + qty * 2;
+  if (plcClient.write(pkt, totalLen) != totalLen) {
+    plcClient.stop();
+    plcConnected = false;
+    return false;
+  }
+
+  uint8_t resp[12];
+  if (!modbusReadExact(resp, 12)) {
+    plcClient.stop();
+    plcConnected = false;
+    return false;
+  }
+  return (resp[7] == 0x10);
+}
+
+bool modbusReadHoldingRegisters(uint16_t startAddr, uint16_t qty, uint16_t *outRegs) {
+  if (!ensurePlcConnected()) return false;
+  if (qty == 0 || qty > 32) return false;
+
+  uint8_t req[12];
+  uint16_t tx = plcTxId++;
+  req[0] = (tx >> 8) & 0xFF;
+  req[1] = tx & 0xFF;
+  req[2] = 0x00;
+  req[3] = 0x00;
+  req[4] = 0x00;
+  req[5] = 0x06;
+  req[6] = plcUnitId;
+  req[7] = 0x03;
+  req[8] = (startAddr >> 8) & 0xFF;
+  req[9] = startAddr & 0xFF;
+  req[10] = (qty >> 8) & 0xFF;
+  req[11] = qty & 0xFF;
+
+  while (plcClient.available()) plcClient.read();
+  if (plcClient.write(req, 12) != 12) {
+    plcClient.stop();
+    plcConnected = false;
+    return false;
+  }
+
+  uint8_t hdr[9];
+  if (!modbusReadExact(hdr, 9)) {
+    plcClient.stop();
+    plcConnected = false;
+    return false;
+  }
+  if (hdr[7] != 0x03 || hdr[8] != qty * 2) return false;
+
+  uint8_t data[64];
+  if (!modbusReadExact(data, qty * 2)) {
+    plcClient.stop();
+    plcConnected = false;
+    return false;
+  }
+  for (uint16_t i = 0; i < qty; i++) {
+    outRegs[i] = ((uint16_t)data[i * 2] << 8) | data[i * 2 + 1];
+  }
+  return true;
+}
+
+void syncWithPlc() {
+  if (!plcSyncEnabled || WiFi.status() != WL_CONNECTED) {
+    if (plcClient.connected()) plcClient.stop();
+    plcConnected = false;
+    return;
+  }
+
+  unsigned long now = millis();
+  if (now - lastHbMs >= 1000) {
+    lastHbMs = now;
+    hbCounter++;
+  }
+  if (now - lastPlcPollMs < PLC_POLL_INTERVAL_MS) return;
+  lastPlcPollMs = now;
+
+  uint16_t sensorBits = 0;
+  if (sensors.dht1Ok)   sensorBits |= (1 << 0);
+  if (sensors.dht2Ok)   sensorBits |= (1 << 1);
+  if (sensors.bh1750Ok) sensorBits |= (1 << 2);
+  if (sensors.soilOk)   sensorBits |= (1 << 3);
+
+  uint16_t txRegs[9];
+  txRegs[0] = (uint16_t)((int16_t)roundf(sensors.temp1 * 10.0f));
+  txRegs[1] = (uint16_t)roundf(sensors.hum1 * 10.0f);
+  txRegs[2] = (uint16_t)((int16_t)roundf(sensors.temp2 * 10.0f));
+  txRegs[3] = (uint16_t)roundf(sensors.hum2 * 10.0f);
+  txRegs[4] = sensors.lux;
+  txRegs[5] = sensors.soilPct;
+  txRegs[6] = sensors.soilRaw;
+  txRegs[7] = sensorBits;
+  txRegs[8] = hbCounter;
+
+  if (!modbusWriteMultipleRegisters(0, txRegs, 9)) return;
+
+  uint16_t rxRegs[6] = {0, 0, 0, 0, 280, 0};
+  if (modbusReadHoldingRegisters(10, 6, rxRegs)) {
+    plcOutputsReg   = rxRegs[0];
+    plcAlarmsReg    = rxRegs[1];
+    plcPiPct        = rxRegs[2];
+    plcTempDiff10   = (int16_t)rxRegs[3];
+    plcTargetTemp10 = (int16_t)rxRegs[4];
+    plcInBandPct10  = rxRegs[5];
+  }
+}
+
+// ==================== RING BUFFER LICH SU & JSON/CSV ====================
+void pushHistorySample() {
+  HistSample s;
+  s.sec      = millis() / 1000UL;
+  s.t1_10    = (int16_t)roundf(sensors.temp1 * 10.0f);
+  s.h1_10    = (uint16_t)roundf(sensors.hum1 * 10.0f);
+  s.t2_10    = (int16_t)roundf(sensors.temp2 * 10.0f);
+  s.h2_10    = (uint16_t)roundf(sensors.hum2 * 10.0f);
+  s.lux      = sensors.lux;
+  s.soil     = sensors.soilPct;
+  s.piPct    = (uint8_t)min<uint16_t>(plcPiPct, 100);
+  s.outReg   = plcOutputsReg;
+  s.almReg   = plcAlarmsReg;
+  s.inBand10 = plcInBandPct10;
+
+  histBuf[histHead] = s;
+  histHead = (histHead + 1) % HIST_CAP;
+  if (histCount < HIST_CAP) histCount++;
+}
+
+String buildTelemetryJson() {
+  String json = "{";
+  json += "\"t1\":" + String(sensors.temp1, 1) + ",";
+  json += "\"h1\":" + String(sensors.hum1, 1) + ",";
+  json += "\"dht1_ok\":" + String(sensors.dht1Ok ? "true" : "false") + ",";
+  json += "\"t2\":" + String(sensors.temp2, 1) + ",";
+  json += "\"h2\":" + String(sensors.hum2, 1) + ",";
+  json += "\"dht2_ok\":" + String(sensors.dht2Ok ? "true" : "false") + ",";
+  json += "\"lux\":" + String(sensors.lux) + ",";
+  json += "\"bh_ok\":" + String(sensors.bh1750Ok ? "true" : "false") + ",";
+  json += "\"soil_pct\":" + String(sensors.soilPct) + ",";
+  json += "\"soil_raw\":" + String(sensors.soilRaw) + ",";
+  json += "\"dry\":" + String(soilDryRaw) + ",";
+  json += "\"wet\":" + String(soilWetRaw) + ",";
+  json += "\"wifi_ok\":" + String(WiFi.status() == WL_CONNECTED ? "true" : "false") + ",";
+  json += "\"sta_ip\":\"" + WiFi.localIP().toString() + "\",";
+  json += "\"ap_ip\":\"" + WiFi.softAPIP().toString() + "\",";
+  json += "\"ssid\":\"" + wifiSsid + "\",";
+  json += "\"plc_ip\":\"" + plcIp + "\",";
+  json += "\"plc_port\":" + String(plcPort) + ",";
+  json += "\"plc_ok\":" + String(plcConnected ? "true" : "false") + ",";
+  json += "\"plc_out\":" + String(plcOutputsReg) + ",";
+  json += "\"plc_alm\":" + String(plcAlarmsReg) + ",";
+  json += "\"pi_pct\":" + String(plcPiPct) + ",";
+  json += "\"tdiff\":" + String(plcTempDiff10 / 10.0f, 1) + ",";
+  json += "\"tset\":" + String(plcTargetTemp10 / 10.0f, 1) + ",";
+  json += "\"inband\":" + String(plcInBandPct10 / 10.0f, 1) + ",";
+  json += "\"mqtthost\":\"" + mqttHost + "\",";
+  json += "\"mqttport\":" + String(mqttPort) + ",";
+  json += "\"mqtttop\":\"" + mqttTopic + "\",";
+  json += "\"tg_set\":" + String(tgToken.length() > 0 && tgChatId.length() > 0 ? "true" : "false") + ",";
+  json += "\"tgchat\":\"" + tgChatId + "\"";
+  json += "}";
+  return json;
+}
+
+// ==================== IoT MQTT 3.1.1 (KHONG CAN THU VIEN) ====================
+void appendMqttStr(uint8_t *buf, int &idx, const String &s) {
+  uint16_t l = (uint16_t)s.length();
+  buf[idx++] = (l >> 8) & 0xFF;
+  buf[idx++] = l & 0xFF;
+  memcpy(buf + idx, s.c_str(), l);
+  idx += l;
+}
+
+void publishMqttTelemetry() {
+  if (mqttHost.length() == 0 || WiFi.status() != WL_CONNECTED) return;
+
+  if (!mqttClient.connected()) {
+    if (!mqttClient.connect(mqttHost.c_str(), mqttPort, 300)) return;
+    // Gui MQTT CONNECT (3.1.1)
+    uint8_t conn[64];
+    int idx = 2;
+    conn[idx++] = 0x00; conn[idx++] = 0x04;
+    conn[idx++] = 'M'; conn[idx++] = 'Q'; conn[idx++] = 'T'; conn[idx++] = 'T';
+    conn[idx++] = 0x04; // Protocol level 4
+    conn[idx++] = 0x02; // Clean session
+    conn[idx++] = 0x00; conn[idx++] = 60; // Keepalive 60s
+    appendMqttStr(conn, idx, "ESP32_PLC_House");
+    conn[0] = 0x10;
+    conn[1] = (uint8_t)(idx - 2);
+    mqttClient.write(conn, idx);
+    delay(40);
+    while (mqttClient.available()) mqttClient.read();
+  }
+
+  String payload = "{\"t1\":" + String(sensors.temp1, 1)
+                 + ",\"h1\":" + String(sensors.hum1, 1)
+                 + ",\"t2\":" + String(sensors.temp2, 1)
+                 + ",\"h2\":" + String(sensors.hum2, 1)
+                 + ",\"lux\":" + String(sensors.lux)
+                 + ",\"soil\":" + String(sensors.soilPct)
+                 + ",\"plc\":" + String(plcConnected ? 1 : 0)
+                 + ",\"out\":" + String(plcOutputsReg)
+                 + ",\"alm\":" + String(plcAlarmsReg)
+                 + ",\"inband\":" + String(plcInBandPct10 / 10.0f, 1) + "}";
+
+  uint16_t topLen = (uint16_t)mqttTopic.length();
+  uint32_t remLen = 2 + topLen + payload.length();
+  if (remLen > 127) {
+    // Ho tro MQTT remaining length 2 byte
+    uint8_t hdr[4];
+    hdr[0] = 0x30;
+    hdr[1] = (uint8_t)((remLen & 0x7F) | 0x80);
+    hdr[2] = (uint8_t)((remLen >> 7) & 0x7F);
+    mqttClient.write(hdr, 3);
+  } else {
+    uint8_t hdr[2] = {0x30, (uint8_t)remLen};
+    mqttClient.write(hdr, 2);
+  }
+  uint8_t tlen[2] = {(uint8_t)(topLen >> 8), (uint8_t)(topLen & 0xFF)};
+  mqttClient.write(tlen, 2);
+  mqttClient.print(mqttTopic);
+  mqttClient.print(payload);
+}
+
+// ==================== CANH BAO TELEGRAM (TUY CHON) ====================
+String urlEncodeSimple(const String &s) {
+  String out;
+  for (size_t i = 0; i < s.length(); i++) {
+    char c = s[i];
+    if (isalnum((unsigned char)c) || c == '-' || c == '_' || c == '.') out += c;
+    else if (c == ' ') out += "%20";
+    else if (c == '\n') out += "%0A";
+    else {
+      char buf[4];
+      snprintf(buf, sizeof(buf), "%%%02X", (unsigned char)c);
+      out += buf;
+    }
+  }
+  return out;
+}
+
+void checkAndSendTelegramAlert() {
+  if (tgToken.length() == 0 || tgChatId.length() == 0 || WiFi.status() != WL_CONNECTED) return;
+
+  uint16_t newBits = plcAlarmsReg & (~prevAlarmNotified);
+  if (plcAlarmsReg == 0) {
+    prevAlarmNotified = 0;
+    return;
+  }
+  if (newBits == 0 || (millis() - lastTgMs < 60000UL && prevAlarmNotified != 0)) return;
+
+  String msg = "[NHA KINH PLC] CANH BAO:\n";
+  if (plcAlarmsReg & 0x01) msg += "- Can nuoc be tuoi (Phao CTP5)\n";
+  if (plcAlarmsReg & 0x02) msg += "- Qua nhiet (" + String(sensors.temp1, 1) + " C)\n";
+  if (plcAlarmsReg & 0x04) msg += "- Mat ket noi ESP32-PLC\n";
+  if (plcAlarmsReg & 0x08) msg += "- Loi cam bien moi truong\n";
+  if (plcAlarmsReg & 0x10) msg += "- Bom chay qua thoi gian an toan!\n";
+  if (plcAlarmsReg & 0x20) msg += "- Nhiet do qua thap (" + String(sensors.temp1, 1) + " C)\n";
+
+  WiFiClientSecure client;
+  client.setInsecure();
+  if (client.connect("api.telegram.org", 443, 3000)) {
+    String url = "/bot" + tgToken + "/sendMessage?chat_id=" + tgChatId + "&text=" + urlEncodeSimple(msg);
+    client.print(String("GET ") + url + " HTTP/1.1\r\nHost: api.telegram.org\r\nConnection: close\r\n\r\n");
+    lastTgMs = millis();
+    prevAlarmNotified = plcAlarmsReg;
+    client.stop();
+  }
+}
+
+// ==================== LENH SERIAL 115200 BAUD ====================
+void printStatus() {
+  Serial.print(F("HOUSE|T1="));   Serial.print(sensors.temp1, 1);
+  Serial.print(F("|H1="));        Serial.print(sensors.hum1, 1);
+  Serial.print(F("|DHT1="));      Serial.print(sensors.dht1Ok ? 1 : 0);
+  Serial.print(F("|T2="));        Serial.print(sensors.temp2, 1);
+  Serial.print(F("|H2="));        Serial.print(sensors.hum2, 1);
+  Serial.print(F("|DHT2="));      Serial.print(sensors.dht2Ok ? 1 : 0);
+  Serial.print(F("|LUX="));       Serial.print(sensors.lux);
+  Serial.print(F("|BH="));        Serial.print(sensors.bh1750Ok ? 1 : 0);
+  Serial.print(F("|SOIL="));      Serial.print(sensors.soilPct);
+  Serial.print(F("%(RAW="));     Serial.print(sensors.soilRaw);
+  Serial.print(F(")|WIFI="));     Serial.print(WiFi.status() == WL_CONNECTED ? 1 : 0);
+  Serial.print(F("|IP="));        Serial.print(WiFi.localIP().toString());
+  Serial.print(F("|PLC="));       Serial.print(plcConnected ? 1 : 0);
+  Serial.print(F("|OUT=0x"));     Serial.print(plcOutputsReg, HEX);
+  Serial.print(F("|ALM=0x"));     Serial.print(plcAlarmsReg, HEX);
+  Serial.print(F("|PI="));        Serial.print(plcPiPct);
+  Serial.print(F("%|INBAND="));   Serial.println(plcInBandPct10 / 10.0f, 1);
+}
+
+void handleCommand(String cmd) {
+  cmd.trim();
+  if (cmd.length() == 0) return;
+
+  if (cmd.equalsIgnoreCase("PING")) {
+    Serial.println(F("PONG"));
+  } else if (cmd.equalsIgnoreCase("STATUS")) {
+    printStatus();
+  } else if (cmd.equalsIgnoreCase("CLEAR_HIST")) {
+    histHead = 0;
+    histCount = 0;
+    Serial.println(F("HIST_CLEARED"));
+  } else if (cmd.equalsIgnoreCase("CAL_DRY")) {
+    uint16_t r = 0; uint8_t p = 0; bool ok = false;
+    readSoilSensor(r, p, ok);
+    soilDryRaw = r;
+    saveSettings();
+    Serial.print(F("CAL_DRY_OK:")); Serial.println(soilDryRaw);
+  } else if (cmd.equalsIgnoreCase("CAL_WET")) {
+    uint16_t r = 0; uint8_t p = 0; bool ok = false;
+    readSoilSensor(r, p, ok);
+    soilWetRaw = r;
+    saveSettings();
+    Serial.print(F("CAL_WET_OK:")); Serial.println(soilWetRaw);
+  } else if (cmd.startsWith("SET_SOIL_CAL:")) {
+    int comma = cmd.indexOf(',', 13);
+    if (comma > 13) {
+      soilDryRaw = (uint16_t)constrain(cmd.substring(13, comma).toInt(), 0, 4095);
+      soilWetRaw = (uint16_t)constrain(cmd.substring(comma + 1).toInt(), 0, 4095);
+      saveSettings();
+      Serial.print(F("SOIL_CAL_OK:"));
+      Serial.print(soilDryRaw); Serial.print(','); Serial.println(soilWetRaw);
+    }
+  } else if (cmd.startsWith("SET_WIFI:")) {
+    int comma = cmd.indexOf(',', 9);
+    if (comma > 9) {
+      wifiSsid = cmd.substring(9, comma);
+      wifiPass = cmd.substring(comma + 1);
+      saveSettings();
+      startWifiConnection();
+      Serial.print(F("WIFI_SAVED:")); Serial.println(wifiSsid);
+    }
+  } else if (cmd.startsWith("SET_PLC:")) {
+    String rest = cmd.substring(8);
+    int c1 = rest.indexOf(',');
+    if (c1 > 0) {
+      plcIp = rest.substring(0, c1);
+      plcPort = (uint16_t)constrain(rest.substring(c1 + 1).toInt(), 1, 65535);
+    } else {
+      plcIp = rest;
+    }
+    if (plcClient.connected()) plcClient.stop();
+    plcConnected = false;
+    saveSettings();
+    Serial.print(F("PLC_SAVED:")); Serial.print(plcIp); Serial.print(':'); Serial.println(plcPort);
+  } else if (cmd.startsWith("PLC_SYNC:")) {
+    plcSyncEnabled = (cmd.substring(9).toInt() != 0);
+    saveSettings();
+    Serial.print(F("PLC_SYNC:")); Serial.println(plcSyncEnabled ? 1 : 0);
+  }
+}
+
+void readSerialCommands() {
+  while (Serial.available() > 0) {
+    char c = (char)Serial.read();
+    if (c == '\n' || c == '\r') {
+      if (serialBuffer.length() > 0) {
+        handleCommand(serialBuffer);
+        serialBuffer = "";
+      }
+    } else if (serialBuffer.length() < 96) {
+      serialBuffer += c;
+    }
+  }
+}
+
+// ==================== WEB DASHBOARD (PORT 80) ====================
+const char WEB_HTML[] PROGMEM = R"rawliteral(
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ESP32 Nha Kinh + PLC S7-1200</title>
+<style>
+  body{margin:0;font-family:system-ui,sans-serif;background:#0f172a;color:#f8fafc;padding:16px}
+  .wrap{max-width:940px;margin:0 auto}
+  .card{background:#1e293b;border:1px solid #334155;border-radius:12px;padding:16px;margin-bottom:14px}
+  h2{margin:0 0 10px;font-size:1.06rem;color:#38bdf8}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px}
+  .stat{background:#0f172a;border:1px solid #334155;border-radius:8px;padding:10px}
+  .lbl{font-size:0.78rem;color:#94a3b8}
+  .val{font-size:1.12rem;font-weight:700;margin-top:3px}
+  .sub{font-size:0.75rem;color:#64748b;margin-top:2px}
+  .btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+  button,a.btn{padding:8px 13px;border:0;border-radius:8px;font-weight:700;cursor:pointer;background:#38bdf8;color:#0f172a;text-decoration:none;font-size:0.86rem;display:inline-block}
+  button.sec,a.sec{background:#334155;color:#f8fafc}
+  input{width:100%;padding:8px 10px;border-radius:8px;border:1px solid #475569;background:#0f172a;color:#f8fafc;box-sizing:border-box;margin:4px 0 10px}
+  label{font-size:0.83rem;color:#cbd5e1}
+  .pill{display:inline-block;padding:4px 10px;border-radius:999px;font-size:0.79rem;font-weight:600;margin:4px 4px 0 0;background:#0f172a;border:1px solid #334155}
+  .on{background:rgba(34,197,94,.18);border-color:#22c55e;color:#86efac}
+  .warn{background:rgba(239,68,68,.18);border-color:#ef4444;color:#fca5a5}
+  canvas{width:100%;height:210px;background:#0f172a;border:1px solid #334155;border-radius:8px;display:block}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <h2>1. Giam sat Moi truong &amp; Trang thai PLC S7-1200</h2>
+    <div class="grid">
+      <div class="stat"><div class="lbl">DHT22 #1 (Trong nha)</div><div class="val" id="d1">--</div><div class="sub" id="d1s">--</div></div>
+      <div class="stat"><div class="lbl">DHT22 #2 (Ngoai/Vung 2)</div><div class="val" id="d2">--</div><div class="sub" id="d2s">--</div></div>
+      <div class="stat"><div class="lbl">BH1750 Anh sang</div><div class="val" id="lx">--</div><div class="sub" id="lxs">--</div></div>
+      <div class="stat"><div class="lbl">Do am dat V2.0</div><div class="val" id="sl">--</div><div class="sub" id="sls">--</div></div>
+      <div class="stat"><div class="lbl">Wi-Fi STA</div><div class="val" id="wf">--</div><div class="sub" id="wfs">--</div></div>
+      <div class="stat"><div class="lbl">PLC S7-1200 (Modbus)</div><div class="val" id="pl">--</div><div class="sub" id="pls">--</div></div>
+    </div>
+    <div style="margin-top:10px">
+      <span class="pill" id="p_mode">Che do: -</span>
+      <span class="pill" id="p_fan">Quat (Q0.0): -</span>
+      <span class="pill" id="p_pump">Bom (Q0.1): -</span>
+      <span class="pill" id="p_mist">Phun suong (Q0.2): -</span>
+      <span class="pill" id="p_light">Den (Q0.3): -</span>
+      <span class="pill" id="p_float">Phao CTP5 (I0.0): -</span>
+      <span class="pill" id="p_alm">Canh bao: -</span>
+    </div>
+    <div class="btns">
+      <button class="sec" onclick="cal('CAL_DRY')">Chot diem KHO (0%)</button>
+      <button class="sec" onclick="cal('CAL_WET')">Chot diem UOT (100%)</button>
+      <a class="btn" href="/api/history.csv" download="greenhouse_log.csv">Tai File CSV Danh gia</a>
+      <button class="sec" onclick="cal('CLEAR_HIST')">Xoa Log do moi</button>
+    </div>
+  </div>
+
+  <div class="card">
+    <h2>2. Danh gia Kha nang Duy tri Thong so Dat &amp; Do thi (60 phut gan nhat)</h2>
+    <div class="grid" style="margin-bottom:10px">
+      <div class="stat"><div class="lbl">Muc tieu nhiet do dat</div><div class="val" id="ev_tset">--</div><div class="sub">Tu PLC S7-1200</div></div>
+      <div class="stat"><div class="lbl">Chenh lech Ngoai - Trong</div><div class="val" id="ev_diff">--</div><div class="sub">Delta T = T2 - T1</div></div>
+      <div class="stat"><div class="lbl">Ty le duy tri dat chuan</div><div class="val" id="ev_band">--</div><div class="sub">Thoi gian trong dai dat</div></div>
+      <div class="stat"><div class="lbl">Cong suat PI Quat</div><div class="val" id="ev_pi">--</div><div class="sub">PWM chu ky 10s</div></div>
+    </div>
+    <canvas id="chart" width="880" height="210"></canvas>
+    <div class="sub" style="margin-top:6px">Chu thich: <span style="color:#f87171">T1 Trong nha (C)</span> | <span style="color:#fbbf24">T2 Ngoai/V2 (C)</span> | <span style="color:#38bdf8">Do am KK (%)</span> | <span style="color:#4ade80">Do am dat (%)</span></div>
+  </div>
+
+  <div class="card">
+    <h2>3. Cau hinh Wi-Fi, PLC S7-1200 &amp; IoT (MQTT / Telegram)</h2>
+    <form onsubmit="return saveCfg(event)">
+      <div class="grid">
+        <div><label>Wi-Fi SSID (cung Router voi PLC)</label><input id="ssid" placeholder="Ten Wi-Fi"></div>
+        <div><label>Wi-Fi Password</label><input id="pass" type="password" placeholder="De trong neu giu cu"></div>
+        <div><label>IP PLC S7-1200</label><input id="plcip" value="192.168.0.2"></div>
+        <div><label>Port Modbus TCP</label><input id="plcport" type="number" value="502"></div>
+        <div><label>MQTT Broker (tuy chon)</label><input id="mqtthost" placeholder="vd: broker.hivemq.com"></div>
+        <div><label>MQTT Port / Topic</label><input id="mqtttop" placeholder="plc_house/telemetry"></div>
+        <div><label>Telegram Bot Token (tuy chon)</label><input id="tgtok" type="password" placeholder="De trong neu khong doi"></div>
+        <div><label>Telegram Chat ID</label><input id="tgchat" placeholder="vd: 123456789"></div>
+      </div>
+      <button type="submit">Luu &amp; Ket noi lai</button>
+    </form>
+    <div id="msg" style="margin-top:8px;font-size:.86rem;color:#86efac"></div>
+  </div>
+</div>
+<script>
+function setPill(el,txt,cls){ el.textContent=txt; el.className='pill '+(cls||''); }
+function alarmText(a){
+  if(!a) return 'BINH THUONG';
+  let t=[];
+  if(a&1) t.push('CAN NUOC');
+  if(a&2) t.push('QUA NHIET');
+  if(a&4) t.push('MAT ESP32');
+  if(a&8) t.push('LOI CAM BIEN');
+  if(a&16) t.push('TIMEOUT BOM');
+  if(a&32) t.push('QUA LANH');
+  return t.join(' + ');
+}
+function drawChart(pts){
+  const cv=document.getElementById('chart'), ctx=cv.getContext('2d');
+  const W=cv.width, H=cv.height;
+  ctx.clearRect(0,0,W,H);
+  ctx.strokeStyle='#1e293b'; ctx.lineWidth=1;
+  for(let y=20;y<H;y+=40){ ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(W,y); ctx.stroke(); }
+  if(!pts || pts.length<2){
+    ctx.fillStyle='#64748b'; ctx.font='13px sans-serif';
+    ctx.fillText('Dang thu thap du lieu lich su (10s/mau)...', 20, 40);
+    return;
+  }
+  const plot=(arr,maxV,col)=>{
+    ctx.strokeStyle=col; ctx.lineWidth=2; ctx.beginPath();
+    arr.forEach((v,i)=>{
+      const x=10+(W-20)*i/(arr.length-1);
+      const y=H-15-(H-30)*Math.min(Math.max(v,0),maxV)/maxV;
+      if(i===0) ctx.moveTo(x,y); else ctx.lineTo(x,y);
+    });
+    ctx.stroke();
+  };
+  plot(pts.map(p=>p.t1), 50, '#f87171');
+  plot(pts.map(p=>p.t2), 50, '#fbbf24');
+  plot(pts.map(p=>p.h1), 100, '#38bdf8');
+  plot(pts.map(p=>p.s),  100, '#4ade80');
+}
+async function refresh(){
+  try{
+    const r=await fetch('/api/status'); const d=await r.json();
+    d1.textContent=d.t1.toFixed(1)+' C / '+d.h1.toFixed(1)+' %'; d1s.textContent=d.dht1_ok?'GPIO4 OK':'LOI/CHUA CAM';
+    d2.textContent=d.t2.toFixed(1)+' C / '+d.h2.toFixed(1)+' %'; d2s.textContent=d.dht2_ok?'GPIO18 OK':'LOI/CHUA CAM';
+    lx.textContent=d.lux+' lx'; lxs.textContent=d.bh_ok?'I2C 21/22 OK':'LOI/CHUA CAM';
+    sl.textContent=d.soil_pct+' %'; sls.textContent='ADC='+d.soil_raw+' (Dry:'+d.dry+' Wet:'+d.wet+')';
+    wf.textContent=d.wifi_ok?d.sta_ip:'Chua ket noi'; wfs.textContent='AP: '+d.ap_ip;
+    pl.textContent=d.plc_ok?'ONLINE':'OFFLINE'; pls.textContent=d.plc_ip+':'+d.plc_port;
+    ev_tset.textContent=d.tset.toFixed(1)+' C';
+    ev_diff.textContent=(d.tdiff>=0?'+':'')+d.tdiff.toFixed(1)+' C';
+    ev_band.textContent=d.inband.toFixed(1)+' %';
+    ev_pi.textContent=d.pi_pct+' %'+(d.plc_out&64?' (PI)':' (ON/OFF)');
+    const o=d.plc_out, a=d.plc_alm;
+    setPill(p_mode, (o&32?'AUTO':'MANUAL')+(o&128?' [LICH TUOI]':''), (o&32)?'on':'');
+    setPill(p_fan,'Quat (Q0.0): '+(o&1?'BAT':'TAT'),(o&1)?'on':'');
+    setPill(p_pump,'Bom (Q0.1): '+(o&2?'BAT':'TAT'),(o&2)?'on':'');
+    setPill(p_mist,'Phun suong (Q0.2): '+(o&4?'BAT':'TAT'),(o&4)?'on':'');
+    setPill(p_light,'Den (Q0.3): '+(o&8?'BAT':'TAT'),(o&8)?'on':'');
+    setPill(p_float,'Phao CTP5 (I0.0): '+(o&16?'DU NUOC':'CAN NUOC'),(o&16)?'on':'warn');
+    setPill(p_alm,'Canh bao: '+alarmText(a),a?'warn':'on');
+  }catch(e){}
+}
+async function loadHist(){
+  try{ const r=await fetch('/api/history'); drawChart(await r.json()); }catch(e){}
+}
+async function cal(c){ const r=await fetch('/api/cmd?c='+c,{method:'POST'}); msg.textContent=await r.text(); setTimeout(()=>{refresh();loadHist();},200); }
+async function saveCfg(e){
+  e.preventDefault();
+  const body=new URLSearchParams({
+    ssid:ssid.value, pass:pass.value, plcip:plcip.value, plcport:plcport.value,
+    mqtthost:mqtthost.value, mqtttop:mqtttop.value, tgtok:tgtok.value, tgchat:tgchat.value
+  });
+  const r=await fetch('/api/config',{method:'POST',body});
+  msg.textContent=await r.text();
+  setTimeout(refresh,1500);
+}
+(async()=>{
+  const r=await fetch('/api/status'); const d=await r.json();
+  ssid.value=d.ssid||''; plcip.value=d.plc_ip||'192.168.0.2'; plcport.value=d.plc_port||502;
+  mqtthost.value=d.mqtthost||''; mqtttop.value=d.mqtttop||'plc_house/telemetry'; tgchat.value=d.tgchat||'';
+})();
+refresh(); loadHist();
+setInterval(refresh,1500);
+setInterval(loadHist,5000);
+</script>
+</body></html>
+)rawliteral";
+
+void setupWebServer() {
+  webServer.on("/", HTTP_GET, []() {
+    webServer.send_P(200, "text/html", WEB_HTML);
+  });
+
+  webServer.on("/api/status", HTTP_GET, []() {
+    webServer.send(200, "application/json", buildTelemetryJson());
+  });
+
+  webServer.on("/api/history", HTTP_GET, []() {
+    String json = "[";
+    int start = (histCount == HIST_CAP) ? histHead : 0;
+    for (int i = 0; i < histCount; i++) {
+      int idx = (start + i) % HIST_CAP;
+      const HistSample &s = histBuf[idx];
+      if (i > 0) json += ",";
+      json += "{\"s\":" + String(s.soil)
+            + ",\"t1\":" + String(s.t1_10 / 10.0f, 1)
+            + ",\"t2\":" + String(s.t2_10 / 10.0f, 1)
+            + ",\"h1\":" + String(s.h1_10 / 10.0f, 1)
+            + ",\"lx\":" + String(s.lux) + "}";
+    }
+    json += "]";
+    webServer.send(200, "application/json", json);
+  });
+
+  webServer.on("/api/history.csv", HTTP_GET, []() {
+    String csv = "Time_s,T1_C,H1_Pct,T2_C,H2_Pct,Lux,Soil_Pct,Fan,Pump,Mist,Light,FloatOk,Auto,PI_Pct,InBand_Pct,AlarmsHex\r\n";
+    int start = (histCount == HIST_CAP) ? histHead : 0;
+    for (int i = 0; i < histCount; i++) {
+      int idx = (start + i) % HIST_CAP;
+      const HistSample &s = histBuf[idx];
+      csv += String(s.sec) + ","
+          + String(s.t1_10 / 10.0f, 1) + ","
+          + String(s.h1_10 / 10.0f, 1) + ","
+          + String(s.t2_10 / 10.0f, 1) + ","
+          + String(s.h2_10 / 10.0f, 1) + ","
+          + String(s.lux) + ","
+          + String(s.soil) + ","
+          + String((s.outReg & 1) ? 1 : 0) + ","
+          + String((s.outReg & 2) ? 1 : 0) + ","
+          + String((s.outReg & 4) ? 1 : 0) + ","
+          + String((s.outReg & 8) ? 1 : 0) + ","
+          + String((s.outReg & 16) ? 1 : 0) + ","
+          + String((s.outReg & 32) ? 1 : 0) + ","
+          + String(s.piPct) + ","
+          + String(s.inBand10 / 10.0f, 1) + ",0x"
+          + String(s.almReg, HEX) + "\r\n";
+    }
+    webServer.sendHeader("Content-Disposition", "attachment; filename=\"greenhouse_log.csv\"");
+    webServer.send(200, "text/csv", csv);
+  });
+
+  webServer.on("/api/cmd", HTTP_POST, []() {
+    if (webServer.hasArg("c")) {
+      handleCommand(webServer.arg("c"));
+      webServer.send(200, "text/plain", "Da thuc thi: " + webServer.arg("c"));
+    } else {
+      webServer.send(400, "text/plain", "Missing c");
+    }
+  });
+
+  webServer.on("/api/config", HTTP_POST, []() {
+    if (webServer.hasArg("ssid")) wifiSsid = webServer.arg("ssid");
+    if (webServer.hasArg("pass") && webServer.arg("pass").length() > 0) wifiPass = webServer.arg("pass");
+    if (webServer.hasArg("plcip") && webServer.arg("plcip").length() > 0) plcIp = webServer.arg("plcip");
+    if (webServer.hasArg("plcport")) plcPort = (uint16_t)constrain(webServer.arg("plcport").toInt(), 1, 65535);
+    if (webServer.hasArg("mqtthost")) mqttHost = webServer.arg("mqtthost");
+    if (webServer.hasArg("mqtttop") && webServer.arg("mqtttop").length() > 0) mqttTopic = webServer.arg("mqtttop");
+    if (webServer.hasArg("tgtok") && webServer.arg("tgtok").length() > 0) tgToken = webServer.arg("tgtok");
+    if (webServer.hasArg("tgchat")) tgChatId = webServer.arg("tgchat");
+    saveSettings();
+    if (plcClient.connected()) plcClient.stop();
+    if (mqttClient.connected()) mqttClient.stop();
+    plcConnected = false;
+    startWifiConnection();
+    webServer.send(200, "text/plain", "Da luu cau hinh & dang ket noi lai Wi-Fi/PLC/IoT...");
+  });
+
+  webServer.begin();
+}
+
+// ==================== SETUP & LOOP ====================
+void setup() {
+  WRITE_PERI_REG(RTC_CNTL_BROWN_OUT_REG, 0); // Chong reset Brownout khi cap nguon qua cap USB yeu
+  delay(250);
+  Serial.begin(115200);
+  delay(100);
+
+  pinMode(PIN_STATUS_LED, OUTPUT);
+  digitalWrite(PIN_STATUS_LED, LOW);
+
+  pinMode(PIN_DHT1, INPUT_PULLUP);
+  pinMode(PIN_DHT2, INPUT_PULLUP);
+
+  analogReadResolution(12);
+  analogSetPinAttenuation(PIN_SOIL_ADC, ADC_11db);
+
+  Wire.begin(PIN_I2C_SDA, PIN_I2C_SCL);
+  initBH1750(sensors.bh1750Addr);
+
+  loadSettings();
+  startWifiConnection();
+  setupWebServer();
+
+  updateAllSensors();
+  pushHistorySample();
+  Serial.println(F("READY:ESP32_PLC_HOUSE_MODBUS_TCP_V2"));
+  printStatus();
+}
+
+void loop() {
+  readSerialCommands();
+  webServer.handleClient();
+
+  unsigned long now = millis();
+
+  if (wifiSsid.length() > 0 && WiFi.status() != WL_CONNECTED && (now - lastWifiTryMs >= WIFI_RETRY_INTERVAL_MS)) {
+    lastWifiTryMs = now;
+    WiFi.begin(wifiSsid.c_str(), wifiPass.c_str());
+  }
+
+  if (now - lastSensorMs >= SENSOR_INTERVAL_MS) {
+    lastSensorMs = now;
+    updateAllSensors();
+  }
+
+  syncWithPlc();
+
+  if (now - lastHistMs >= HIST_INTERVAL_MS) {
+    lastHistMs = now;
+    pushHistorySample();
+  }
+
+  if (now - lastMqttMs >= MQTT_INTERVAL_MS) {
+    lastMqttMs = now;
+    publishMqttTelemetry();
+  }
+
+  checkAndSendTelegramAlert();
+
+  if (now - lastLogMs >= 5000) {
+    lastLogMs = now;
+    printStatus();
+  }
+
+  digitalWrite(PIN_STATUS_LED, plcConnected ? HIGH : ((now / 500) % 2 == 0));
+}

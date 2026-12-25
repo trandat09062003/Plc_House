@@ -1,0 +1,438 @@
+(*
+ * TIA Portal V16 - SCL Source Tong Hop:
+ *   1) DB_Modbus_House (da bo Optimized block access, HR : Array[0..19] of Word)
+ *   2) DB_MB_Conn (da dien san Cfg : TCON_IP_v4, LocalPort = 502)
+ *   3) DB_HMI_House (cac bien cai dat nguong, PI, lich tuoi cho HMI)
+ *   4) FB_Greenhouse_Control (toan bo logic dieu khien nha kinh)
+ *
+ * PLC: Siemens S7-1200 CPU 1214C DC/DC/DC (6ES7 214-1AG40-0XB0, V4.3.1, IP 192.168.0.2)
+ *
+ * Cach dung trong TIA Portal V16:
+ *   1. Import file nay qua External source files -> Chuot phai -> Generate blocks from source.
+ *      (TIA se tu dong sinh ra ca 4 khoi: DB_Modbus_House, DB_MB_Conn, DB_HMI_House, FB_Greenhouse_Control!)
+ *   2. Trong Main [OB1], chi can keo 2 khoi:
+ *      - MB_SERVER (Port 502): DISCONNECT:=FALSE, MB_HOLD_REG:="DB_Modbus_House".HR, CONNECT:="DB_MB_Conn".Cfg
+ *      - FB_Greenhouse_Control: noi I0.0, I0.1, Q0.0..Q0.3, "DB_Modbus_House".HR va "DB_HMI_House".*
+ *)
+
+DATA_BLOCK "DB_Modbus_House"
+{ S7_Optimized_Access := 'FALSE' }
+VERSION : 0.1
+NON_RETAIN
+   VAR
+      HR : Array[0..19] of Word;
+   END_VAR
+
+BEGIN
+END_DATA_BLOCK
+
+
+DATA_BLOCK "DB_MB_Conn"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+NON_RETAIN
+   VAR
+      Cfg : TCON_IP_v4;
+   END_VAR
+
+BEGIN
+   Cfg.InterfaceId := 64;
+   Cfg.ID := 1;
+   Cfg.ConnectionType := 16#0B;
+   Cfg.ActiveEstablished := FALSE;
+   Cfg.LocalPort := 502;
+END_DATA_BLOCK
+
+
+DATA_BLOCK "DB_HMI_House"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.1
+   VAR
+      AutoMode : Bool := TRUE;
+      ManFan : Bool := FALSE;
+      ManPump : Bool := FALSE;
+      ManMist : Bool := FALSE;
+      ManLight : Bool := FALSE;
+      AlarmReset : Bool := FALSE;
+      EvalReset : Bool := FALSE;
+      SetTempHigh : Real := 30.0;
+      SetTempHyst : Real := 2.0;
+      AlarmTempMax : Real := 36.0;
+      AlarmTempMin : Real := 15.0;
+      SetSoilLow : Int := 40;
+      SetSoilHigh : Int := 65;
+      SetHumLow : Real := 60.0;
+      SetHumHigh : Real := 75.0;
+      SetLuxLow : Int := 500;
+      SetLuxHigh : Int := 1200;
+      PidEnable : Bool := FALSE;
+      PidSetpoint : Real := 28.0;
+      PidKp : Real := 25.0;
+      PidTi : Real := 120.0;
+      EvalBandC : Real := 1.5;
+      Sched1En : Bool := TRUE;
+      Sched1Hour : Int := 7;
+      Sched1Min : Int := 0;
+      Sched2En : Bool := TRUE;
+      Sched2Hour : Int := 17;
+      Sched2Min : Int := 0;
+      SchedDurationS : Int := 15;
+      PumpMaxRunS : Int := 40;
+   END_VAR
+
+BEGIN
+END_DATA_BLOCK
+
+
+FUNCTION_BLOCK "FB_Greenhouse_Control"
+{ S7_Optimized_Access := 'TRUE' }
+VERSION : 0.2
+   VAR_INPUT
+      i_FloatOk         : Bool;          // I0.0 - Phao muc nuoc CTP5 (1 = Du nuoc, 0 = Can nuoc)
+      i_AutoMode        : Bool;          // I0.1 hoac Tag HMI - (1 = Auto, 0 = Manual HMI)
+      i_ManFan          : Bool;          // HMI Manual: Bat Quat
+      i_ManPump         : Bool;          // HMI Manual: Bat Bom
+      i_ManMist         : Bool;          // HMI Manual: Bat Phun suong
+      i_ManLight        : Bool;          // HMI Manual: Bat Den
+      i_AlarmReset      : Bool;          // Nut Reset canh bao (Timeout bom)
+      i_EvalReset       : Bool;          // Nut Reset bo dem danh gia thong so dat
+
+      // Nguong dieu khien & Hysteresis (Co the gan Tag HMI vao day)
+      i_SetTempHigh     : Real := 30.0;  // Nguong bat Quat che do ON/OFF (C)
+      i_SetTempHyst     : Real := 2.0;   // Tre tat Quat (tat khi <= SetTempHigh - Hyst)
+      i_AlarmTempMax    : Real := 36.0;  // Nguong canh bao qua nhiet (C)
+      i_AlarmTempMin    : Real := 15.0;  // Nguong canh bao qua lanh (C)
+      i_SetSoilLow      : Int  := 40;    // Nguong bat Bom tuoi (% am dat)
+      i_SetSoilHigh     : Int  := 65;    // Nguong tat Bom tuoi (% am dat)
+      i_SetHumLow       : Real := 60.0;  // Nguong bat Phun suong (% RH)
+      i_SetHumHigh      : Real := 75.0;  // Nguong tat Phun suong (% RH)
+      i_SetLuxLow       : Int  := 500;   // Nguong bat Den trong cay (lx)
+      i_SetLuxHigh      : Int  := 1200;  // Nguong tat Den (lx)
+
+      // Dieu khien PI nhiet do (Time-Proportional PWM chu ky 10s cho Relay)
+      i_PidEnable       : Bool := FALSE; // TRUE = Dung PI 10s PWM; FALSE = ON/OFF Hysteresis
+      i_PidSetpoint     : Real := 28.0;  // Nhiet do muc tieu PI (C)
+      i_PidKp           : Real := 25.0;  // He so ty le Kp (% / C)
+      i_PidTi           : Real := 120.0; // Thoi gian tich phan Ti (giay, > 0)
+      i_EvalBandC       : Real := 1.5;   // Sai lech cho phep de tinh % dat chuan (+/- C)
+
+      // Lich tuoi tu dong theo dong ho thuc PLC (RTC)
+      i_Sched1En        : Bool := TRUE;  // Bat lich tuoi khung 1
+      i_Sched1Hour      : Int  := 7;     // Gio tuoi 1 (0..23)
+      i_Sched1Min       : Int  := 0;     // Phut tuoi 1 (0..59)
+      i_Sched2En        : Bool := TRUE;  // Bat lich tuoi khung 2
+      i_Sched2Hour      : Int  := 17;    // Gio tuoi 2 (0..23)
+      i_Sched2Min       : Int  := 0;     // Phut tuoi 2 (0..59)
+      i_SchedDurationS  : Int  := 15;    // Thoi luong tuoi theo lich (giay)
+      i_PumpMaxRunS     : Int  := 40;    // Thoi gian chay bom lien tuc toi da truoc khi bao loi (giay)
+   END_VAR
+
+   VAR_OUTPUT
+      q_Fan             : Bool;          // Q0.0 - Relay 1 -> Quat 12V
+      q_Pump            : Bool;          // Q0.1 - Relay 2 -> Bom RS385 (khoa boi phao I0.0)
+      q_Mist            : Bool;          // Q0.2 - Relay 3 -> Phun suong
+      q_Light           : Bool;          // Q0.3 - Relay 4 -> Den trong cay
+      q_Temp1_C         : Real;          // Nhiet do trong nha kinh (C)
+      q_Hum1_Pct        : Real;          // Do am khong khi trong nha kinh (%)
+      q_Temp2_C         : Real;          // Nhiet do ngoai / vung 2 (C)
+      q_Hum2_Pct        : Real;          // Do am khong khi ngoai / vung 2 (%)
+      q_TempDiff_C      : Real;          // Chenh lech T_ngoai - T_trong (C)
+      q_Lux             : Int;           // Cuong do anh sang (lx)
+      q_Soil_Pct        : Int;           // Do am dat (%)
+      q_PiOutputPct     : Real;          // Cong suat PI Quat (0..100%)
+      q_EspOnline       : Bool;          // Trang thai ket noi ESP32
+      q_SchedRunning    : Bool;          // Dang tuoi theo lich RTC
+      q_RtcHour         : Int;           // Gio thuc PLC (hien thi HMI)
+      q_RtcMin          : Int;           // Phut thuc PLC (hien thi HMI)
+
+      // Canh bao bat thuong
+      q_AlarmNoWater    : Bool;          // Can nuoc be chua (Phao CTP5)
+      q_AlarmOverTemp   : Bool;          // Nhiet do >= i_AlarmTempMax
+      q_AlarmUnderTemp  : Bool;          // Nhiet do <= i_AlarmTempMin
+      q_AlarmEspOffline : Bool;          // Mat ket noi Modbus voi ESP32 (>5s)
+      q_AlarmSensor     : Bool;          // Co cam bien bi loi / dut day
+      q_AlarmPumpMax    : Bool;          // Bom chay qua thoi gian an toan (tuot ong/hong cam bien)
+
+      // Chi tieu danh gia kha nang duy tri thong so dat
+      q_EvalTotalSec    : UDInt;         // Tong thoi gian theo doi (giay)
+      q_EvalInBandSec   : UDInt;         // Thoi gian nhiet do nam trong dai dat (giay)
+      q_EvalInBandPct   : Real;          // Ty le % duy tri nhiet do dat (0..100%)
+   END_VAR
+
+   VAR_IN_OUT
+      io_HR             : Array[0..19] of Word; // Noi vao "DB_Modbus_House".HR
+   END_VAR
+
+   VAR
+      s_PrevHb          : Word;
+      s_Watchdog        : TON;
+      s_Tick1s          : TON;
+      s_PiPwmTimer      : TON;
+      s_SchedTimer      : TON;
+      s_PumpSafeTimer   : TON;
+
+      s_FanLatch        : Bool;
+      s_PumpLatch       : Bool;
+      s_MistLatch       : Bool;
+      s_LightLatch      : Bool;
+      s_SchedActive     : Bool;
+      s_PrevSched1Hit   : Bool;
+      s_PrevSched2Hit   : Bool;
+      s_PumpTimeoutLock : Bool;
+
+      s_PiIntegral      : Real;
+      s_Now             : DTL;
+      s_RtcRet          : Int;
+      s_SchedHit1       : Bool;
+      s_SchedHit2       : Bool;
+
+      s_Dht1Ok          : Bool;
+      s_Dht2Ok          : Bool;
+      s_BhOk            : Bool;
+      s_SoilOk          : Bool;
+      s_TargetTemp      : Real;
+      s_Err             : Real;
+      s_P_Term          : Real;
+      s_U_Raw           : Real;
+      s_U_Clamped       : Real;
+      s_PwmOnTime       : Time;
+      s_FanPiCmd        : Bool;
+      s_OutWord         : Word;
+      s_AlarmWord       : Word;
+   END_VAR
+
+BEGIN
+   // ==================== 1. GIAI MA CAM BIEN TU ESP32 ====================
+   #q_Temp1_C  := INT_TO_REAL(WORD_TO_INT(#io_HR[0])) / 10.0;
+   #q_Hum1_Pct := UINT_TO_REAL(WORD_TO_UINT(#io_HR[1])) / 10.0;
+   #q_Temp2_C  := INT_TO_REAL(WORD_TO_INT(#io_HR[2])) / 10.0;
+   #q_Hum2_Pct := UINT_TO_REAL(WORD_TO_UINT(#io_HR[3])) / 10.0;
+   #q_Lux      := WORD_TO_INT(#io_HR[4]);
+   #q_Soil_Pct := WORD_TO_INT(#io_HR[5]);
+
+   #s_Dht1Ok := (#io_HR[7] AND 16#0001) <> 0;
+   #s_Dht2Ok := (#io_HR[7] AND 16#0002) <> 0;
+   #s_BhOk   := (#io_HR[7] AND 16#0004) <> 0;
+   #s_SoilOk := (#io_HR[7] AND 16#0008) <> 0;
+
+   IF #s_Dht1Ok AND #s_Dht2Ok THEN
+      #q_TempDiff_C := #q_Temp2_C - #q_Temp1_C;
+   ELSE
+      #q_TempDiff_C := 0.0;
+   END_IF;
+
+   // ==================== 2. WATCHDOG ESP32 & XUNG 1 GIAY ====================
+   #s_Watchdog(IN := (#io_HR[8] = #s_PrevHb), PT := T#5S);
+   #s_PrevHb := #io_HR[8];
+   #q_EspOnline := NOT #s_Watchdog.Q;
+
+   #s_Tick1s(IN := NOT #s_Tick1s.Q, PT := T#1S);
+
+   // ==================== 3. DOC DONG HO THUC (RTC) & LICH TUOI ====================
+   #s_RtcRet := RD_LOC_T(#s_Now);
+   IF #s_RtcRet >= 0 THEN
+      #q_RtcHour := USINT_TO_INT(#s_Now.HOUR);
+      #q_RtcMin  := USINT_TO_INT(#s_Now.MINUTE);
+   ELSE
+      #q_RtcHour := 0;
+      #q_RtcMin  := 0;
+   END_IF;
+
+   #s_SchedHit1 := (#s_RtcRet >= 0) AND #i_Sched1En AND (#q_RtcHour = #i_Sched1Hour) AND (#q_RtcMin = #i_Sched1Min);
+   #s_SchedHit2 := (#s_RtcRet >= 0) AND #i_Sched2En AND (#q_RtcHour = #i_Sched2Hour) AND (#q_RtcMin = #i_Sched2Min);
+
+   IF ((#s_SchedHit1 AND NOT #s_PrevSched1Hit) OR (#s_SchedHit2 AND NOT #s_PrevSched2Hit))
+      AND #i_AutoMode AND #q_EspOnline AND #i_FloatOk AND (NOT #s_PumpTimeoutLock)
+      AND (#q_Soil_Pct < #i_SetSoilHigh) THEN
+      #s_SchedActive := TRUE;
+   END_IF;
+   #s_PrevSched1Hit := #s_SchedHit1;
+   #s_PrevSched2Hit := #s_SchedHit2;
+
+   #s_SchedTimer(IN := #s_SchedActive AND #i_AutoMode AND #i_FloatOk,
+                 PT := DINT_TO_TIME(INT_TO_DINT(MAX(IN1 := #i_SchedDurationS, IN2 := 1)) * 1000));
+   IF #s_SchedTimer.Q OR (NOT #i_AutoMode) OR (NOT #i_FloatOk) OR (#q_Soil_Pct >= #i_SetSoilHigh) THEN
+      #s_SchedActive := FALSE;
+   END_IF;
+   #q_SchedRunning := #s_SchedActive;
+
+   // ==================== 4. DIEU KHIEN PI NHIET DO (10s PWM) ====================
+   IF #s_Tick1s.Q THEN
+      IF #i_AutoMode AND #i_PidEnable AND #q_EspOnline AND #s_Dht1Ok THEN
+         #s_Err := #q_Temp1_C - #i_PidSetpoint; // Lam mat: T1 > Setpoint -> Tang quat
+         #s_P_Term := #i_PidKp * #s_Err;
+         #s_U_Raw := #s_P_Term + #s_PiIntegral;
+
+         // Anti-windup: chi tich phan khi chua bao hoa hoac sai so keo ve vung tuyen tinh
+         IF #i_PidTi > 0.1 THEN
+            IF ((#s_U_Raw > 0.0) AND (#s_U_Raw < 100.0))
+               OR ((#s_U_Raw >= 100.0) AND (#s_Err < 0.0))
+               OR ((#s_U_Raw <= 0.0) AND (#s_Err > 0.0)) THEN
+               #s_PiIntegral := #s_PiIntegral + (#i_PidKp / #i_PidTi) * #s_Err;
+            END_IF;
+         END_IF;
+         IF #s_PiIntegral > 100.0 THEN #s_PiIntegral := 100.0; END_IF;
+         IF #s_PiIntegral < 0.0   THEN #s_PiIntegral := 0.0;   END_IF;
+
+         #s_U_Clamped := #s_P_Term + #s_PiIntegral;
+         IF #s_U_Clamped > 100.0 THEN #s_U_Clamped := 100.0; END_IF;
+         IF #s_U_Clamped < 0.0   THEN #s_U_Clamped := 0.0;   END_IF;
+
+         // Deadband tranh dong cat relay qua ngan (<1.5s)
+         IF #s_U_Clamped < 15.0 THEN
+            #q_PiOutputPct := 0.0;
+         ELSIF #s_U_Clamped > 90.0 THEN
+            #q_PiOutputPct := 100.0;
+         ELSE
+            #q_PiOutputPct := #s_U_Clamped;
+         END_IF;
+      ELSE
+         #s_PiIntegral := 0.0;
+         #q_PiOutputPct := 0.0;
+      END_IF;
+   END_IF;
+
+   #s_PiPwmTimer(IN := NOT #s_PiPwmTimer.Q, PT := T#10S);
+   #s_PwmOnTime := DINT_TO_TIME(REAL_TO_DINT(#q_PiOutputPct * 100.0)); // 100% * 100ms = 10s
+   #s_FanPiCmd := (#q_PiOutputPct >= 15.0) AND (#s_PiPwmTimer.ET <= #s_PwmOnTime);
+
+   // ==================== 5. LOGIC DIEU KHIEN AUTO / MANUAL ====================
+   IF #i_AlarmReset OR (NOT #i_AutoMode) THEN
+      #s_PumpTimeoutLock := FALSE;
+   END_IF;
+
+   IF #i_AutoMode AND #q_EspOnline THEN
+      // Quat 12V (Q0.0): PI hoac ON/OFF Hysteresis
+      IF #s_Dht1Ok THEN
+         IF #i_PidEnable THEN
+            #s_FanLatch := #s_FanPiCmd;
+         ELSE
+            IF #q_Temp1_C >= #i_SetTempHigh THEN
+               #s_FanLatch := TRUE;
+            ELSIF #q_Temp1_C <= (#i_SetTempHigh - #i_SetTempHyst) THEN
+               #s_FanLatch := FALSE;
+            END_IF;
+         END_IF;
+      ELSE
+         #s_FanLatch := FALSE;
+      END_IF;
+
+      // Bom RS385 (Q0.1): Theo do am dat HOAC Lich tuoi RTC
+      IF #s_SoilOk THEN
+         IF #q_Soil_Pct <= #i_SetSoilLow THEN
+            #s_PumpLatch := TRUE;
+         ELSIF #q_Soil_Pct >= #i_SetSoilHigh THEN
+            #s_PumpLatch := FALSE;
+         END_IF;
+      ELSE
+         #s_PumpLatch := FALSE;
+      END_IF;
+
+      // Phun suong (Q0.2): Theo do am khong khi #1
+      IF #s_Dht1Ok THEN
+         IF #q_Hum1_Pct <= #i_SetHumLow THEN
+            #s_MistLatch := TRUE;
+         ELSIF #q_Hum1_Pct >= #i_SetHumHigh THEN
+            #s_MistLatch := FALSE;
+         END_IF;
+      ELSE
+         #s_MistLatch := FALSE;
+      END_IF;
+
+      // Den trong cay (Q0.3): Theo anh sang BH1750
+      IF #s_BhOk THEN
+         IF #q_Lux <= #i_SetLuxLow THEN
+            #s_LightLatch := TRUE;
+         ELSIF #q_Lux >= #i_SetLuxHigh THEN
+            #s_LightLatch := FALSE;
+         END_IF;
+      ELSE
+         #s_LightLatch := FALSE;
+      END_IF;
+
+      #q_Fan   := #s_FanLatch;
+      #q_Pump  := (#s_PumpLatch OR #s_SchedActive) AND #i_FloatOk AND (NOT #s_PumpTimeoutLock);
+      #q_Mist  := #s_MistLatch AND #i_FloatOk;
+      #q_Light := #s_LightLatch;
+   ELSIF NOT #i_AutoMode THEN
+      #s_FanLatch   := FALSE;
+      #s_PumpLatch  := FALSE;
+      #s_MistLatch  := FALSE;
+      #s_LightLatch := FALSE;
+
+      #q_Fan   := #i_ManFan;
+      #q_Pump  := #i_ManPump AND #i_FloatOk;
+      #q_Mist  := #i_ManMist AND #i_FloatOk;
+      #q_Light := #i_ManLight;
+   ELSE
+      #q_Fan   := FALSE;
+      #q_Pump  := FALSE;
+      #q_Mist  := FALSE;
+      #q_Light := FALSE;
+   END_IF;
+
+   // Bao ve chay bom qua thoi gian an toan khi Auto
+   #s_PumpSafeTimer(IN := #i_AutoMode AND #q_Pump,
+                    PT := DINT_TO_TIME(INT_TO_DINT(MAX(IN1 := #i_PumpMaxRunS, IN2 := 5)) * 1000));
+   IF #s_PumpSafeTimer.Q THEN
+      #s_PumpTimeoutLock := TRUE;
+      #q_Pump := FALSE;
+   END_IF;
+
+   // ==================== 6. DANH GIA KHA NANG DUY TRI THONG SO DAT ====================
+   IF #i_EvalReset THEN
+      #q_EvalTotalSec  := 0;
+      #q_EvalInBandSec := 0;
+      #q_EvalInBandPct := 0.0;
+   END_IF;
+
+   IF #i_PidEnable THEN
+      #s_TargetTemp := #i_PidSetpoint;
+   ELSE
+      #s_TargetTemp := #i_SetTempHigh - (#i_SetTempHyst / 2.0);
+   END_IF;
+
+   IF #s_Tick1s.Q AND #i_AutoMode AND #q_EspOnline AND #s_Dht1Ok THEN
+      #q_EvalTotalSec := #q_EvalTotalSec + 1;
+      IF ABS(#q_Temp1_C - #s_TargetTemp) <= #i_EvalBandC THEN
+         #q_EvalInBandSec := #q_EvalInBandSec + 1;
+      END_IF;
+      IF #q_EvalTotalSec > 0 THEN
+         #q_EvalInBandPct := (UDINT_TO_REAL(#q_EvalInBandSec) / UDINT_TO_REAL(#q_EvalTotalSec)) * 100.0;
+      END_IF;
+   END_IF;
+
+   // ==================== 7. CANH BAO BAT THUONG & XUAT MODBUS ====================
+   #q_AlarmNoWater    := NOT #i_FloatOk;
+   #q_AlarmOverTemp   := #q_EspOnline AND #s_Dht1Ok AND (#q_Temp1_C >= #i_AlarmTempMax);
+   #q_AlarmUnderTemp  := #q_EspOnline AND #s_Dht1Ok AND (#q_Temp1_C <= #i_AlarmTempMin);
+   #q_AlarmEspOffline := NOT #q_EspOnline;
+   #q_AlarmSensor     := #q_EspOnline AND ((NOT #s_Dht1Ok) OR (NOT #s_BhOk) OR (NOT #s_SoilOk));
+   #q_AlarmPumpMax    := #s_PumpTimeoutLock;
+
+   #s_OutWord := 16#0000;
+   IF #q_Fan          THEN #s_OutWord := #s_OutWord OR 16#0001; END_IF;
+   IF #q_Pump         THEN #s_OutWord := #s_OutWord OR 16#0002; END_IF;
+   IF #q_Mist         THEN #s_OutWord := #s_OutWord OR 16#0004; END_IF;
+   IF #q_Light        THEN #s_OutWord := #s_OutWord OR 16#0008; END_IF;
+   IF #i_FloatOk      THEN #s_OutWord := #s_OutWord OR 16#0010; END_IF;
+   IF #i_AutoMode     THEN #s_OutWord := #s_OutWord OR 16#0020; END_IF;
+   IF #i_PidEnable    THEN #s_OutWord := #s_OutWord OR 16#0040; END_IF;
+   IF #q_SchedRunning THEN #s_OutWord := #s_OutWord OR 16#0080; END_IF;
+   #io_HR[10] := #s_OutWord;
+
+   #s_AlarmWord := 16#0000;
+   IF #q_AlarmNoWater    THEN #s_AlarmWord := #s_AlarmWord OR 16#0001; END_IF;
+   IF #q_AlarmOverTemp   THEN #s_AlarmWord := #s_AlarmWord OR 16#0002; END_IF;
+   IF #q_AlarmEspOffline THEN #s_AlarmWord := #s_AlarmWord OR 16#0004; END_IF;
+   IF #q_AlarmSensor     THEN #s_AlarmWord := #s_AlarmWord OR 16#0008; END_IF;
+   IF #q_AlarmPumpMax    THEN #s_AlarmWord := #s_AlarmWord OR 16#0010; END_IF;
+   IF #q_AlarmUnderTemp  THEN #s_AlarmWord := #s_AlarmWord OR 16#0020; END_IF;
+   #io_HR[11] := #s_AlarmWord;
+
+   #io_HR[12] := DINT_TO_WORD(REAL_TO_DINT(#q_PiOutputPct));
+   #io_HR[13] := INT_TO_WORD(REAL_TO_INT(#q_TempDiff_C * 10.0));
+   #io_HR[14] := INT_TO_WORD(REAL_TO_INT(#s_TargetTemp * 10.0));
+   #io_HR[15] := DINT_TO_WORD(REAL_TO_DINT(#q_EvalInBandPct * 10.0));
+END_FUNCTION_BLOCK
+

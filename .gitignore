@@ -1,0 +1,19 @@
+# Binaries & build artifacts
+*.exe
+*.pdb
+*.obj
+_tmp_scl/
+*.bak*
+
+# TIA Portal transient/lock files
+House_PLC_Ready/TMP/
+House_PLC_Ready/Logs/
+House_PLC_Ready/IM/SearchIndex/write.lock
+*.lock
+
+# Arduino / IDE / OS
+build/
+.vscode/
+.vs/
+Thumbs.db
+Desktop.ini

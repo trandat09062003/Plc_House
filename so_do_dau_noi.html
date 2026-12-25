@@ -1,0 +1,725 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Schematic Đấu Nối FULL — Nhà Kính Thông Minh (PLC S7-1200 1214C &amp; ESP32)</title>
+  <style>
+    :root {
+      --bg: #0b1220;
+      --paper: #0f172a;
+      --grid: rgba(148, 163, 184, 0.08);
+      --card: #162033;
+      --border: #334155;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+    }
+    body.paper-light {
+      --bg: #e2e8f0;
+      --paper: #ffffff;
+      --grid: rgba(30, 58, 138, 0.06);
+      --card: #f8fafc;
+      --border: #94a3b8;
+      --text: #0f172a;
+      --muted: #475569;
+      --accent: #0284c7;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 14px;
+      font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+      background: var(--bg); color: var(--text); font-size: 13px;
+    }
+    .wrap { max-width: 1540px; margin: 0 auto; display: flex; flex-direction: column; gap: 12px; }
+    .topbar {
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px;
+      background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px;
+    }
+    .topbar h1 { margin: 0; font-size: 16.5px; }
+    .topbar p { margin: 2px 0 0; font-size: 12px; color: var(--muted); }
+    .controls { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+    button {
+      background: var(--paper); color: var(--text); border: 1px solid var(--border);
+      padding: 6px 10px; border-radius: 7px; font-size: 12px; cursor: pointer; font-weight: 500;
+    }
+    button:hover { border-color: var(--accent); }
+    button.active { background: #0284c7; color: #fff; border-color: #0284c7; }
+    .layout { display: grid; grid-template-columns: 1fr 350px; gap: 12px; align-items: start; }
+    @media (max-width: 1180px) { .layout { grid-template-columns: 1fr; } }
+    .sheet-box {
+      background-color: var(--paper);
+      background-image:
+        linear-gradient(to right, var(--grid) 1px, transparent 1px),
+        linear-gradient(to bottom, var(--grid) 1px, transparent 1px);
+      background-size: 20px 20px;
+      border: 2px solid var(--border); border-radius: 8px; padding: 8px; overflow-x: auto;
+    }
+    .side-panel, .bottom-card {
+      background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 12px;
+    }
+    .side-panel { position: sticky; top: 10px; }
+    .side-panel h2, .bottom-card h2 {
+      margin: 0 0 8px; font-size: 14px; border-bottom: 1px solid var(--border); padding-bottom: 6px;
+    }
+    .net-wire { fill: none; stroke-linecap: round; stroke-linejoin: round; cursor: pointer; transition: opacity 0.15s, stroke-width 0.15s; }
+    .comp { cursor: pointer; transition: opacity 0.15s; }
+    .comp:hover .comp-body { stroke: var(--accent); stroke-width: 2.5; }
+    .dimmed { opacity: 0.16; }
+    .net-active { stroke-width: 3.6 !important; opacity: 1 !important; filter: drop-shadow(0 0 4px rgba(56,189,248,0.55)); }
+    svg text { font-family: "Consolas", "Segoe UI", monospace; font-size: 11px; user-select: none; }
+    .pin-lbl { font-size: 10px !important; fill: var(--muted); }
+    .ref-lbl { font-size: 11px !important; font-weight: 700; fill: var(--accent); }
+    .comp-title { font-size: 11.5px !important; font-weight: 700; fill: var(--text); font-family: "Segoe UI", sans-serif !important; }
+    .net-lbl { font-size: 10px !important; font-weight: 700; }
+    .legend { display: flex; flex-wrap: wrap; gap: 10px; font-size: 11px; margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--border); }
+    .dot { display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 4px; vertical-align: middle; }
+    .alert { background: rgba(239, 68, 68, 0.12); border: 1px solid rgba(239, 68, 68, 0.45); border-radius: 8px; padding: 9px; font-size: 12px; margin-top: 8px; }
+    .tip { background: rgba(14, 165, 233, 0.12); border: 1px solid rgba(14, 165, 233, 0.4); border-radius: 8px; padding: 9px; font-size: 12px; margin-top: 8px; }
+    table { width: 100%; border-collapse: collapse; font-size: 11.5px; margin-top: 6px; }
+    th, td { padding: 6px 6px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; }
+    code { background: rgba(148,163,184,0.18); padding: 1px 4px; border-radius: 4px; font-family: Consolas, monospace; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 12px; }
+    @media print {
+      body { background: #fff; color: #000; padding: 0; }
+      .topbar .controls { display: none; }
+      .layout { grid-template-columns: 1fr; }
+      .side-panel { position: static; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="topbar">
+      <div>
+        <h1>SCHEMATIC ĐẤU NỐI FULL — NHÀ KÍNH THÔNG MINH (PLC S7-1200 1214C + ESP32 + HMI)</h1>
+        <p>Đồng bộ 100% với <strong>House_PLC_Ready.ap16</strong> &amp; <strong>esp32_house.ino</strong>. Bấm vào <strong>linh kiện</strong> hoặc <strong>đường dây</strong> để xem chi tiết từng chân.</p>
+      </div>
+      <div class="controls">
+        <button class="filter-btn active" data-net="all">Hiện tất cả</button>
+        <button class="filter-btn" data-net="ac">220VAC</button>
+        <button class="filter-btn" data-net="pwr24">+24V / 0V</button>
+        <button class="filter-btn" data-net="pwr12">+12V Tải</button>
+        <button class="filter-btn" data-net="pwr5">5V / 3.3V</button>
+        <button class="filter-btn" data-net="sens">Cảm biến ESP32</button>
+        <button class="filter-btn" data-net="io">PLC I/O &amp; Relay</button>
+        <button class="filter-btn" data-net="lan">PROFINET / Modbus</button>
+        <button id="themeBtn">Nền Giấy Trắng (In)</button>
+      </div>
+    </div>
+
+    <div class="layout">
+      <div class="sheet-box">
+        <svg id="schem" viewBox="0 0 1480 980" style="width:100%; min-width:1120px; height:auto;">
+          <!-- Khung bản vẽ kỹ thuật -->
+          <rect x="8" y="8" width="1464" height="964" fill="none" stroke="var(--border)" stroke-width="2" />
+          <rect x="14" y="14" width="1452" height="952" fill="none" stroke="var(--border)" stroke-width="0.8" />
+
+          <!-- ==================== 0. NGUỒN AC 220V ==================== -->
+          <g class="net-group" data-net="ac">
+            <path class="net-wire" data-info="ac_in" d="M 35 72 L 95 72" stroke="#ec4899" stroke-width="2.2" />
+            <path class="net-wire" data-info="ac_in" d="M 35 102 L 95 102" stroke="#94a3b8" stroke-width="2.2" />
+            <path class="net-wire" data-info="ac_in" d="M 35 130 L 185 130" stroke="#22c55e" stroke-width="1.6" stroke-dasharray="4,3" />
+            <path class="net-wire" data-info="ac_in" d="M 155 72 L 185 72" stroke="#ec4899" stroke-width="2.2" />
+            <path class="net-wire" data-info="ac_in" d="M 155 102 L 185 102" stroke="#94a3b8" stroke-width="2.2" />
+            <text x="26" y="64" class="net-lbl" fill="#ec4899">L (220V)</text>
+            <text x="26" y="96" class="net-lbl" fill="#94a3b8">N</text>
+            <text x="26" y="124" class="net-lbl" fill="#22c55e">PE</text>
+          </g>
+
+          <!-- ==================== 1. BUS NGUỒN +24VDC & 0V CHUNG ==================== -->
+          <g class="net-group" data-net="pwr24">
+            <!-- +24V Bus -->
+            <path class="net-wire" data-info="net24" d="M 355 78 L 1160 78" stroke="#ef4444" stroke-width="2.6" />
+            <text x="480" y="70" class="net-lbl" fill="#ef4444">NET: +24VDC_BUS (Từ PSU1 +V)</text>
+            <!-- To PLC X10 L+ -->
+            <path class="net-wire" data-info="net24" d="M 625 78 L 625 145" stroke="#ef4444" stroke-width="2.2" />
+            <circle cx="625" cy="78" r="3.5" fill="#ef4444" />
+            <!-- To CTP5 & SW1 Common +24V -->
+            <path class="net-wire" data-info="net24" d="M 520 78 L 520 265 L 545 265" stroke="#ef4444" stroke-width="2" />
+            <circle cx="520" cy="78" r="3.5" fill="#ef4444" />
+            <path class="net-wire" data-info="net24" d="M 520 265 L 520 318 L 545 318" stroke="#ef4444" stroke-width="2" />
+            <circle cx="520" cy="265" r="3.5" fill="#ef4444" />
+            <!-- To PLC X12 3L+ -->
+            <path class="net-wire" data-info="net24" d="M 945 78 L 945 405 L 820 405 L 820 375" stroke="#ef4444" stroke-width="2" />
+            <circle cx="945" cy="78" r="3.5" fill="#ef4444" />
+            <!-- To HMI +24V -->
+            <path class="net-wire" data-info="net24" d="M 1160 78 L 1160 145" stroke="#ef4444" stroke-width="2" />
+            <!-- Down to U1 LM2596HVS & U2 Buck 5V -->
+            <path class="net-wire" data-info="net24" d="M 415 78 L 415 215 L 385 215" stroke="#ef4444" stroke-width="2.2" />
+            <circle cx="415" cy="78" r="3.5" fill="#ef4444" />
+            <path class="net-wire" data-info="net24" d="M 415 215 L 415 340 L 385 340" stroke="#ef4444" stroke-width="2.2" />
+            <circle cx="415" cy="215" r="3.5" fill="#ef4444" />
+
+            <!-- 0V / GND Common Bus -->
+            <path class="net-wire" data-info="net0v" d="M 355 112 L 475 112 L 475 910 L 1380 910" stroke="#64748b" stroke-width="2.6" />
+            <text x="580" y="902" class="net-lbl" fill="#94a3b8">NET: 0V_GND_COMMON (Nối chung M / GND 24V / 12V / 5V / 3.3V)</text>
+            <!-- U1, U2 GND to 0V -->
+            <path class="net-wire" data-info="net0v" d="M 385 245 L 445 245 L 445 112" stroke="#64748b" stroke-width="1.8" />
+            <circle cx="445" cy="112" r="3.5" fill="#64748b" />
+            <path class="net-wire" data-info="net0v" d="M 385 370 L 445 370 L 445 245" stroke="#64748b" stroke-width="1.8" />
+            <circle cx="445" cy="245" r="3.5" fill="#64748b" />
+            <!-- PLC M & 1M to 0V -->
+            <path class="net-wire" data-info="net0v" d="M 660 145 L 660 112 L 475 112" stroke="#64748b" stroke-width="2" />
+            <path class="net-wire" data-info="net0v" d="M 695 145 L 695 112 L 660 112" stroke="#64748b" stroke-width="2" />
+            <circle cx="660" cy="112" r="3.5" fill="#64748b" />
+            <circle cx="475" cy="112" r="3.5" fill="#64748b" />
+            <!-- PLC 3M to 0V -->
+            <path class="net-wire" data-info="net0v" d="M 855 375 L 855 425 L 475 425" stroke="#64748b" stroke-width="1.8" />
+            <circle cx="475" cy="425" r="3.5" fill="#64748b" />
+            <!-- HMI 0V -->
+            <path class="net-wire" data-info="net0v" d="M 1205 145 L 1205 112 L 660 112" stroke="#64748b" stroke-width="1.8" />
+            <!-- Relay Module DC- / A2 to 0V -->
+            <path class="net-wire" data-info="net0v" d="M 960 532 L 960 910" stroke="#64748b" stroke-width="1.8" />
+            <circle cx="960" cy="910" r="3.5" fill="#64748b" />
+            <!-- Loads GND to 0V -->
+            <path class="net-wire" data-info="net0v" d="M 1380 520 L 1380 910" stroke="#64748b" stroke-width="1.8" />
+            <path class="net-wire" data-info="net0v" d="M 1325 520 L 1380 520" stroke="#64748b" stroke-width="1.8" />
+            <path class="net-wire" data-info="net0v" d="M 1325 615 L 1380 615" stroke="#64748b" stroke-width="1.8" />
+            <path class="net-wire" data-info="net0v" d="M 1325 710 L 1380 710" stroke="#64748b" stroke-width="1.8" />
+            <path class="net-wire" data-info="net0v" d="M 1325 805 L 1380 805" stroke="#64748b" stroke-width="1.8" />
+            <circle cx="1380" cy="615" r="3.5" fill="#64748b" />
+            <circle cx="1380" cy="710" r="3.5" fill="#64748b" />
+            <circle cx="1380" cy="805" r="3.5" fill="#64748b" />
+            <!-- ESP32 GND to 0V -->
+            <path class="net-wire" data-info="net0v" d="M 415 865 L 475 865" stroke="#64748b" stroke-width="2" />
+            <circle cx="475" cy="865" r="3.5" fill="#64748b" />
+          </g>
+
+          <!-- ==================== 2. BUS +12VDC TẢI (TỪ LM2596HVS) ==================== -->
+          <g class="net-group" data-net="pwr12">
+            <path class="net-wire" data-info="net12" d="M 385 272 L 458 272 L 458 465 L 1030 465 L 1030 785" stroke="#f59e0b" stroke-width="2.5" />
+            <text x="530" y="458" class="net-lbl" fill="#f59e0b">NET: +12VDC_ACTUATORS (Chỉnh VOM = 12.0V từ LM2596HVS → COM Relay K1..K4)</text>
+            <path class="net-wire" data-info="net12" d="M 1030 498 L 1055 498" stroke="#f59e0b" stroke-width="2" />
+            <path class="net-wire" data-info="net12" d="M 1030 593 L 1055 593" stroke="#f59e0b" stroke-width="2" />
+            <path class="net-wire" data-info="net12" d="M 1030 688 L 1055 688" stroke="#f59e0b" stroke-width="2" />
+            <path class="net-wire" data-info="net12" d="M 1030 785 L 1055 785" stroke="#f59e0b" stroke-width="2" />
+            <circle cx="1030" cy="498" r="3.5" fill="#f59e0b" />
+            <circle cx="1030" cy="593" r="3.5" fill="#f59e0b" />
+            <circle cx="1030" cy="688" r="3.5" fill="#f59e0b" />
+          </g>
+
+          <!-- ==================== 3. BUS +5V & +3.3V (ESP32 & CẢM BIẾN) ==================== -->
+          <g class="net-group" data-net="pwr5">
+            <!-- +5V -> ESP32 VIN (kèm tụ 470uF chống sụt áp) -->
+            <path class="net-wire" data-info="net5" d="M 385 398 L 430 398 L 430 515 L 340 515 L 340 540" stroke="#fb923c" stroke-width="2.2" />
+            <text x="348" y="508" class="net-lbl" fill="#fb923c">+5V_VIN (+ Tụ 470µF)</text>
+            <!-- ESP32 3V3 -> Sensors -->
+            <path class="net-wire" data-info="net33" d="M 295 575 L 245 575 L 245 835" stroke="#10b981" stroke-width="2" />
+            <text x="195" y="568" class="net-lbl" fill="#10b981">+3.3V_SENS</text>
+            <path class="net-wire" data-info="net33" d="M 175 580 L 245 580" stroke="#10b981" stroke-width="1.6" />
+            <path class="net-wire" data-info="net33" d="M 175 655 L 245 655" stroke="#10b981" stroke-width="1.6" />
+            <path class="net-wire" data-info="net33" d="M 175 730 L 245 730" stroke="#10b981" stroke-width="1.6" />
+            <path class="net-wire" data-info="net33" d="M 175 815 L 245 815" stroke="#10b981" stroke-width="1.6" />
+            <circle cx="245" cy="580" r="3" fill="#10b981" />
+            <circle cx="245" cy="655" r="3" fill="#10b981" />
+            <circle cx="245" cy="730" r="3" fill="#10b981" />
+            <circle cx="245" cy="815" r="3" fill="#10b981" />
+          </g>
+
+          <!-- ==================== 4. TÍN HIỆU CẢM BIẾN → ESP32 ==================== -->
+          <g class="net-group" data-net="sens">
+            <path class="net-wire" data-info="sig_dht1" d="M 175 600 L 295 600" stroke="#22c55e" stroke-width="2" />
+            <text x="188" y="594" class="net-lbl" fill="#22c55e">DHT1_GPIO4</text>
+
+            <path class="net-wire" data-info="sig_dht2" d="M 175 675 L 268 675 L 268 635 L 295 635" stroke="#22c55e" stroke-width="2" />
+            <text x="188" y="669" class="net-lbl" fill="#22c55e">DHT2_GPIO18</text>
+
+            <path class="net-wire" data-info="sig_i2c" d="M 175 748 L 276 748 L 276 670 L 295 670" stroke="#06b6d4" stroke-width="2" />
+            <path class="net-wire" data-info="sig_i2c" d="M 175 765 L 284 765 L 284 705 L 295 705" stroke="#06b6d4" stroke-width="2" />
+            <text x="188" y="742" class="net-lbl" fill="#06b6d4">I2C: SDA21/SCL22</text>
+
+            <path class="net-wire" data-info="sig_soil" d="M 175 835 L 288 835 L 288 740 L 295 740" stroke="#eab308" stroke-width="2" />
+            <text x="188" y="829" class="net-lbl" fill="#eab308">SOIL_ADC34</text>
+
+            <!-- Sensors GND + ADDR -->
+            <path class="net-wire" data-info="net0v" d="M 175 615 L 222 615 L 222 885 L 415 885 L 415 865" stroke="#64748b" stroke-width="1.6" />
+            <path class="net-wire" data-info="net0v" d="M 175 690 L 222 690" stroke="#64748b" stroke-width="1.6" />
+            <path class="net-wire" data-info="net0v" d="M 175 782 L 222 782" stroke="#64748b" stroke-width="1.6" />
+            <path class="net-wire" data-info="net0v" d="M 175 855 L 222 855" stroke="#64748b" stroke-width="1.6" />
+          </g>
+
+          <!-- ==================== 5. PLC I/O & RELAY ==================== -->
+          <g class="net-group" data-net="io">
+            <!-- CTP5 -> I0.0 -->
+            <path class="net-wire" data-info="io_float" d="M 640 265 L 705 265 L 705 220 L 735 220 L 735 145" stroke="#3b82f6" stroke-width="2.2" />
+            <text x="646" y="258" class="net-lbl" fill="#3b82f6">DI_I0.0 (Phao CTP5)</text>
+            <!-- SW1 -> I0.1 -->
+            <path class="net-wire" data-info="io_auto" d="M 640 318 L 770 318 L 770 145" stroke="#3b82f6" stroke-width="2" stroke-dasharray="4,3" />
+            <text x="646" y="311" class="net-lbl" fill="#3b82f6">DI_I0.1 (Dự phòng)</text>
+
+            <!-- Q0.0..Q0.3 -> Relay IN1..IN4 -->
+            <path class="net-wire" data-info="io_q0" d="M 645 375 L 645 508 L 895 508" stroke="#3b82f6" stroke-width="2.2" />
+            <text x="665" y="502" class="net-lbl" fill="#3b82f6">Q0.0_FAN (24V)</text>
+            <path class="net-wire" data-info="io_q1" d="M 680 375 L 680 603 L 895 603" stroke="#3b82f6" stroke-width="2.2" />
+            <text x="695" y="597" class="net-lbl" fill="#3b82f6">Q0.1_PUMP (24V)</text>
+            <path class="net-wire" data-info="io_q2" d="M 715 375 L 715 698 L 895 698" stroke="#3b82f6" stroke-width="2.2" />
+            <text x="730" y="692" class="net-lbl" fill="#3b82f6">Q0.2_MIST (24V)</text>
+            <path class="net-wire" data-info="io_q3" d="M 750 375 L 750 795 L 895 795" stroke="#3b82f6" stroke-width="2.2" />
+            <text x="765" y="789" class="net-lbl" fill="#3b82f6">Q0.3_LIGHT (24V)</text>
+
+            <!-- Relay NO -> Actuators -->
+            <path class="net-wire" data-info="act_fan" d="M 1110 498 L 1215 498" stroke="#f59e0b" stroke-width="2.2" />
+            <path class="net-wire" data-info="act_pump" d="M 1110 593 L 1215 593" stroke="#f59e0b" stroke-width="2.2" />
+            <path class="net-wire" data-info="act_mist" d="M 1110 688 L 1215 688" stroke="#f59e0b" stroke-width="2.2" />
+            <path class="net-wire" data-info="act_light" d="M 1110 785 L 1215 785" stroke="#f59e0b" stroke-width="2.2" />
+          </g>
+
+          <!-- ==================== 6. MẠNG PROFINET / MODBUS TCP ==================== -->
+          <g class="net-group" data-net="lan">
+            <path class="net-wire" data-info="net_lan" d="M 885 250 L 995 250 L 995 335 L 1130 335" stroke="#38bdf8" stroke-width="2.4" />
+            <text x="905" y="242" class="net-lbl" fill="#38bdf8">RJ45 PROFINET (192.168.0.2)</text>
+            <path class="net-wire" data-info="net_lan" d="M 1210 240 L 1210 295" stroke="#38bdf8" stroke-width="2.2" />
+            <path class="net-wire" data-info="net_lan" d="M 1290 335 L 1330 335" stroke="#38bdf8" stroke-width="2.2" />
+            <path class="net-wire" data-info="net_wifi" d="M 415 590 L 450 590 L 450 442 L 1095 442 L 1095 355 L 1130 355" stroke="#a855f7" stroke-width="2.2" stroke-dasharray="6,4" />
+            <text x="488" y="436" class="net-lbl" fill="#a855f7">Wi-Fi: Modbus TCP (Port 502) + Web Dashboard + CSV + MQTT / Telegram</text>
+          </g>
+
+          <!-- ==================== LINH KIỆN (SYMBOLS) ==================== -->
+          <!-- MCB 2P -->
+          <g class="comp" data-info="mcb" data-net="ac">
+            <rect class="comp-body" x="95" y="52" width="60" height="68" rx="4" fill="var(--background)" stroke="#ec4899" stroke-width="1.8" />
+            <text x="104" y="68" class="ref-lbl">MCB1</text>
+            <line x1="104" y1="76" x2="146" y2="76" stroke="#ec4899" stroke-width="1.5" />
+            <line x1="104" y1="102" x2="146" y2="102" stroke="#94a3b8" stroke-width="1.5" />
+            <text x="103" y="92" class="pin-lbl">2P 6A</text>
+          </g>
+
+          <!-- PSU1: Nguồn Tổ Ong 24VDC -->
+          <g class="comp" data-info="psu24" data-net="ac pwr24">
+            <rect class="comp-body" x="185" y="48" width="170" height="96" rx="4" fill="var(--background)" stroke="#ef4444" stroke-width="1.8" />
+            <text x="195" y="66" class="ref-lbl">PSU1 (24VDC ≥ 3A)</text>
+            <text x="195" y="84" class="comp-title">Nguồn Tổ Ong</text>
+            <text x="195" y="102" class="pin-lbl">L | N | PE (220VAC)</text>
+            <text x="320" y="82" class="pin-lbl">+V</text>
+            <text x="320" y="116" class="pin-lbl">-V</text>
+            <text x="195" y="132" class="pin-lbl">Mắc bảng tủ điện</text>
+          </g>
+
+          <!-- U1: LM2596HVS -->
+          <g class="comp" data-info="lm2596" data-net="pwr24 pwr12">
+            <rect class="comp-body" x="185" y="195" width="200" height="92" rx="4" fill="var(--background)" stroke="#f59e0b" stroke-width="1.8" />
+            <text x="195" y="214" class="ref-lbl">U1: LM2596HVS</text>
+            <text x="195" y="232" class="comp-title">Buck DC-DC (24V → 12V)</text>
+            <text x="195" y="250" class="pin-lbl">Chỉnh VOM = 12.0V</text>
+            <text x="195" y="268" class="pin-lbl">Dán tản nhiệt, tải ≤ 2A</text>
+            <text x="350" y="218" class="pin-lbl">IN+</text>
+            <text x="350" y="248" class="pin-lbl">IN-</text>
+            <text x="342" y="275" class="pin-lbl">OUT+</text>
+          </g>
+
+          <!-- U2: Buck 5V -->
+          <g class="comp" data-info="buck5v" data-net="pwr24 pwr5">
+            <rect class="comp-body" x="185" y="320" width="200" height="92" rx="4" fill="var(--background)" stroke="#fb923c" stroke-width="1.8" />
+            <text x="195" y="339" class="ref-lbl">U2: BUCK 5V (hoặc USB)</text>
+            <text x="195" y="357" class="comp-title">Hạ áp 24V → 5.0V</text>
+            <text x="195" y="375" class="pin-lbl">Cấp ESP32 VIN</text>
+            <text x="195" y="393" class="pin-lbl">Kèm tụ 470µF chống BOD</text>
+            <text x="350" y="343" class="pin-lbl">IN+</text>
+            <text x="350" y="373" class="pin-lbl">GND</text>
+            <text x="342" y="401" class="pin-lbl">OUT+</text>
+          </g>
+
+          <!-- Sensors S1..S4 -->
+          <g class="comp" data-info="dht1" data-net="sens pwr5">
+            <rect class="comp-body" x="30" y="562" width="145" height="62" rx="4" fill="var(--background)" stroke="#22c55e" stroke-width="1.6" />
+            <text x="38" y="579" class="ref-lbl">S1: DHT22 #1</text>
+            <text x="38" y="596" class="comp-title">Trong nhà kính</text>
+            <text x="38" y="613" class="pin-lbl">Tránh tia phun sương</text>
+            <text x="148" y="582" class="pin-lbl">+</text>
+            <text x="138" y="602" class="pin-lbl">OUT</text>
+            <text x="148" y="618" class="pin-lbl">-</text>
+          </g>
+
+          <g class="comp" data-info="dht2" data-net="sens pwr5">
+            <rect class="comp-body" x="30" y="637" width="145" height="62" rx="4" fill="var(--background)" stroke="#22c55e" stroke-width="1.6" />
+            <text x="38" y="654" class="ref-lbl">S2: DHT22 #2</text>
+            <text x="38" y="671" class="comp-title">Ngoài / Vùng 2</text>
+            <text x="38" y="688" class="pin-lbl">Đo ΔT = T2 - T1</text>
+            <text x="148" y="657" class="pin-lbl">+</text>
+            <text x="138" y="677" class="pin-lbl">OUT</text>
+            <text x="148" y="693" class="pin-lbl">-</text>
+          </g>
+
+          <g class="comp" data-info="bh1750" data-net="sens pwr5">
+            <rect class="comp-body" x="30" y="712" width="145" height="78" rx="4" fill="var(--background)" stroke="#06b6d4" stroke-width="1.6" />
+            <text x="38" y="729" class="ref-lbl">S3: BH1750FVI</text>
+            <text x="38" y="746" class="comp-title">Cảm biến ánh sáng</text>
+            <text x="38" y="764" class="pin-lbl">ADDR → GND (0x23)</text>
+            <text x="142" y="732" class="pin-lbl">VCC</text>
+            <text x="142" y="750" class="pin-lbl">SDA</text>
+            <text x="142" y="767" class="pin-lbl">SCL</text>
+            <text x="142" y="784" class="pin-lbl">GND</text>
+          </g>
+
+          <g class="comp" data-info="soil" data-net="sens pwr5">
+            <rect class="comp-body" x="30" y="800" width="145" height="66" rx="4" fill="var(--background)" stroke="#eab308" stroke-width="1.8" />
+            <text x="38" y="817" class="ref-lbl">S4: SOIL V2.0</text>
+            <text x="38" y="834" class="comp-title">Độ ẩm đất điện dung</text>
+            <text x="38" y="852" class="pin-lbl">BẮT BUỘC VCC = 3.3V</text>
+            <text x="142" y="818" class="pin-lbl">VCC</text>
+            <text x="136" y="837" class="pin-lbl">AOUT</text>
+            <text x="142" y="857" class="pin-lbl">GND</text>
+          </g>
+
+          <!-- U3: ESP32 DevKit V1 -->
+          <g class="comp" data-info="esp32" data-net="sens pwr5 lan">
+            <rect class="comp-body" x="295" y="540" width="120" height="335" rx="5" fill="var(--background)" stroke="#a855f7" stroke-width="2.2" />
+            <text x="305" y="560" class="ref-lbl">U3: ESP32</text>
+            <text x="305" y="576" class="comp-title">DevKit V1</text>
+            <text x="315" y="534" class="pin-lbl">VIN(5V)</text>
+            <text x="301" y="578" class="pin-lbl">3V3</text>
+            <text x="301" y="603" class="pin-lbl">GPIO4</text>
+            <text x="301" y="638" class="pin-lbl">GPIO18</text>
+            <text x="301" y="673" class="pin-lbl">GPIO21</text>
+            <text x="301" y="708" class="pin-lbl">GPIO22</text>
+            <text x="301" y="743" class="pin-lbl">GPIO34</text>
+            <text x="305" y="795" class="pin-lbl">COM3: Đã nạp</text>
+            <text x="305" y="812" class="pin-lbl">Web + CSV + IoT</text>
+            <text x="368" y="593" class="pin-lbl">Wi-Fi</text>
+            <text x="380" y="867" class="pin-lbl">GND</text>
+          </g>
+
+          <!-- CTP5 Float Switch -->
+          <g class="comp" data-info="ctp5" data-net="io pwr24">
+            <rect class="comp-body" x="545" y="246" width="95" height="36" rx="4" fill="var(--background)" stroke="#3b82f6" stroke-width="1.6" />
+            <line x1="560" y1="265" x2="582" y2="265" stroke="#ef4444" stroke-width="2" />
+            <line x1="582" y1="265" x2="604" y2="255" stroke="#3b82f6" stroke-width="2" />
+            <line x1="604" y1="265" x2="625" y2="265" stroke="#3b82f6" stroke-width="2" />
+            <text x="548" y="241" class="ref-lbl">SW_CTP5 (Phao)</text>
+          </g>
+
+          <!-- SW1 Backup -->
+          <g class="comp" data-info="sw_auto" data-net="io pwr24">
+            <rect class="comp-body" x="545" y="299" width="95" height="36" rx="4" fill="var(--background)" stroke="#3b82f6" stroke-width="1.4" stroke-dasharray="3,2" />
+            <line x1="560" y1="318" x2="582" y2="318" stroke="#ef4444" stroke-width="1.8" />
+            <line x1="582" y1="318" x2="604" y2="308" stroke="#3b82f6" stroke-width="1.8" />
+            <line x1="604" y1="318" x2="625" y2="318" stroke="#3b82f6" stroke-width="1.8" />
+            <text x="548" y="294" class="ref-lbl">SW1 (Dự phòng)</text>
+          </g>
+
+          <!-- PLC1: Siemens S7-1200 CPU 1214C DC/DC/DC -->
+          <g class="comp" data-info="plc" data-net="pwr24 io lan">
+            <rect class="comp-body" x="585" y="145" width="300" height="230" rx="5" fill="var(--background)" stroke="#3b82f6" stroke-width="2.4" />
+            <!-- Top terminal row X10 -->
+            <text x="618" y="161" class="pin-lbl">L+</text>
+            <text x="655" y="161" class="pin-lbl">M</text>
+            <text x="688" y="161" class="pin-lbl">1M</text>
+            <text x="723" y="161" class="pin-lbl">I0.0</text>
+            <text x="758" y="161" class="pin-lbl">I0.1</text>
+            <!-- Center info -->
+            <text x="602" y="196" class="ref-lbl">PLC1: S7-1200 CPU 1214C DC/DC/DC</text>
+            <text x="602" y="216" class="comp-title">6ES7 214-1AG40-0XB0 (V4.3.1)</text>
+            <text x="602" y="236" class="pin-lbl">IP: 192.168.0.2 | Modbus Server: 502</text>
+            <text x="602" y="254" class="pin-lbl">Project: House_PLC_Ready.ap16 (RUN)</text>
+            <text x="802" y="254" class="pin-lbl">X1 PROFINET</text>
+            <!-- Bottom terminal row X12 -->
+            <text x="633" y="366" class="pin-lbl">Q0.0</text>
+            <text x="668" y="366" class="pin-lbl">Q0.1</text>
+            <text x="703" y="366" class="pin-lbl">Q0.2</text>
+            <text x="738" y="366" class="pin-lbl">Q0.3</text>
+            <text x="808" y="366" class="pin-lbl">3L+</text>
+            <text x="845" y="366" class="pin-lbl">3M</text>
+          </g>
+
+          <!-- HMI1, Router, PC -->
+          <g class="comp" data-info="hmi" data-net="pwr24 lan">
+            <rect class="comp-body" x="1130" y="145" width="160" height="95" rx="5" fill="var(--background)" stroke="#38bdf8" stroke-width="1.8" />
+            <text x="1145" y="162" class="pin-lbl">+24V</text><text x="1198" y="162" class="pin-lbl">0V</text>
+            <text x="1145" y="195" class="ref-lbl">HMI1 (KTP/Weintek)</text>
+            <text x="1145" y="214" class="pin-lbl">Đọc/Ghi DB_HMI_House</text>
+            <text x="1195" y="233" class="pin-lbl">LAN</text>
+          </g>
+
+          <g class="comp" data-info="router" data-net="lan">
+            <rect class="comp-body" x="1130" y="295" width="160" height="75" rx="5" fill="var(--background)" stroke="#a855f7" stroke-width="1.8" />
+            <text x="1143" y="318" class="ref-lbl">SW1: Router Wi-Fi</text>
+            <text x="1143" y="338" class="comp-title">Switch LAN + AP</text>
+            <text x="1143" y="356" class="pin-lbl">Gom PLC + HMI + ESP32</text>
+          </g>
+
+          <g class="comp" data-info="pc" data-net="lan">
+            <rect class="comp-body" x="1330" y="295" width="122" height="75" rx="5" fill="var(--background)" stroke="#38bdf8" stroke-width="1.8" />
+            <text x="1340" y="318" class="ref-lbl">PC1: TIA V16</text>
+            <text x="1340" y="338" class="comp-title">192.168.0.100</text>
+            <text x="1340" y="356" class="pin-lbl">USB Ethernet #2</text>
+          </g>
+
+          <!-- ==================== 4 RELAYS K1..K4 + TẢI + DIODE/TỤ ==================== -->
+          <!-- K1 + Quạt -->
+          <g class="comp" data-info="relay" data-net="io pwr12">
+            <rect class="comp-body" x="895" y="480" width="215" height="58" rx="4" fill="var(--background)" stroke="#3b82f6" stroke-width="1.6" />
+            <rect x="912" y="498" width="32" height="18" fill="none" stroke="#3b82f6" stroke-width="1.5" />
+            <line x1="912" y1="516" x2="944" y2="498" stroke="#3b82f6" stroke-width="1.2" />
+            <text x="900" y="494" class="pin-lbl">IN1</text><text x="948" y="530" class="pin-lbl">DC-</text>
+            <line x1="944" y1="508" x2="960" y2="508" stroke="#64748b" stroke-width="1.5" />
+            <line x1="960" y1="508" x2="960" y2="532" stroke="#64748b" stroke-width="1.5" />
+            <line x1="1055" y1="498" x2="1075" y2="498" stroke="#f59e0b" stroke-width="2" />
+            <line x1="1075" y1="498" x2="1095" y2="489" stroke="#f59e0b" stroke-width="2" />
+            <line x1="1095" y1="498" x2="1110" y2="498" stroke="#f59e0b" stroke-width="2" />
+            <text x="968" y="500" class="ref-lbl">K1: Relay Quạt</text>
+            <text x="968" y="518" class="pin-lbl">Kiểm tra Coil 24V / 5V!</text>
+          </g>
+          <g class="comp" data-info="fan" data-net="io pwr12">
+            <rect class="comp-body" x="1215" y="480" width="110" height="54" rx="4" fill="var(--background)" stroke="#f59e0b" stroke-width="1.6" />
+            <text x="1225" y="501" class="ref-lbl">M1: Quạt 12V</text>
+            <text x="1225" y="519" class="pin-lbl">6x6cm (Đỏ + / Đen -)</text>
+            <line x1="1170" y1="498" x2="1170" y2="520" stroke="#94a3b8" stroke-width="1.4" />
+            <polygon points="1165,514 1175,514 1170,504" fill="#94a3b8" />
+            <line x1="1165" y1="504" x2="1175" y2="504" stroke="#94a3b8" stroke-width="1.4" />
+            <text x="1140" y="532" class="pin-lbl">D1 1N5819</text>
+            <line x1="1170" y1="520" x2="1380" y2="520" stroke="#64748b" stroke-width="1.2" />
+          </g>
+
+          <!-- K2 + Bơm RS385 -->
+          <g class="comp" data-info="relay" data-net="io pwr12">
+            <rect class="comp-body" x="895" y="575" width="215" height="58" rx="4" fill="var(--background)" stroke="#3b82f6" stroke-width="1.6" />
+            <rect x="912" y="593" width="32" height="18" fill="none" stroke="#3b82f6" stroke-width="1.5" />
+            <line x1="912" y1="611" x2="944" y2="593" stroke="#3b82f6" stroke-width="1.2" />
+            <line x1="944" y1="603" x2="960" y2="603" stroke="#64748b" stroke-width="1.5" />
+            <line x1="960" y1="603" x2="960" y2="627" stroke="#64748b" stroke-width="1.5" />
+            <line x1="1055" y1="593" x2="1075" y2="593" stroke="#f59e0b" stroke-width="2" />
+            <line x1="1075" y1="593" x2="1095" y2="584" stroke="#f59e0b" stroke-width="2" />
+            <line x1="1095" y1="593" x2="1110" y2="593" stroke="#f59e0b" stroke-width="2" />
+            <text x="968" y="595" class="ref-lbl">K2: Relay Bơm</text>
+            <text x="968" y="613" class="pin-lbl">Khóa liên động I0.0</text>
+          </g>
+          <g class="comp" data-info="pump" data-net="io pwr12">
+            <rect class="comp-body" x="1215" y="575" width="110" height="54" rx="4" fill="var(--background)" stroke="#ef4444" stroke-width="1.8" />
+            <text x="1225" y="596" class="ref-lbl">M2: Bơm RS385</text>
+            <text x="1225" y="614" class="pin-lbl">Chấm đỏ (+) | (-)</text>
+            <line x1="1162" y1="593" x2="1162" y2="615" stroke="#ef4444" stroke-width="1.4" />
+            <polygon points="1157,609 1167,609 1162,599" fill="#ef4444" />
+            <line x1="1157" y1="599" x2="1167" y2="599" stroke="#ef4444" stroke-width="1.4" />
+            <line x1="1192" y1="593" x2="1192" y2="602" stroke="#38bdf8" stroke-width="1.4" />
+            <line x1="1186" y1="602" x2="1198" y2="602" stroke="#38bdf8" stroke-width="1.6" />
+            <line x1="1186" y1="606" x2="1198" y2="606" stroke="#38bdf8" stroke-width="1.6" />
+            <line x1="1192" y1="606" x2="1192" y2="615" stroke="#38bdf8" stroke-width="1.4" />
+            <text x="1130" y="628" class="pin-lbl">D2+C1(100nF)</text>
+            <line x1="1162" y1="615" x2="1380" y2="615" stroke="#64748b" stroke-width="1.2" />
+          </g>
+
+          <!-- K3 + Phun sương -->
+          <g class="comp" data-info="relay" data-net="io pwr12">
+            <rect class="comp-body" x="895" y="670" width="215" height="58" rx="4" fill="var(--background)" stroke="#3b82f6" stroke-width="1.6" />
+            <rect x="912" y="688" width="32" height="18" fill="none" stroke="#3b82f6" stroke-width="1.5" />
+            <line x1="912" y1="706" x2="944" y2="688" stroke="#3b82f6" stroke-width="1.2" />
+            <line x1="944" y1="698" x2="960" y2="698" stroke="#64748b" stroke-width="1.5" />
+            <line x1="960" y1="698" x2="960" y2="722" stroke="#64748b" stroke-width="1.5" />
+            <line x1="1055" y1="688" x2="1075" y2="688" stroke="#f59e0b" stroke-width="2" />
+            <line x1="1075" y1="688" x2="1095" y2="679" stroke="#f59e0b" stroke-width="2" />
+            <line x1="1095" y1="688" x2="1110" y2="688" stroke="#f59e0b" stroke-width="2" />
+            <text x="968" y="692" class="ref-lbl">K3: Phun sương</text>
+            <text x="968" y="710" class="pin-lbl">Khóa liên động I0.0</text>
+          </g>
+          <g class="comp" data-info="mist" data-net="io pwr12">
+            <rect class="comp-body" x="1215" y="670" width="110" height="54" rx="4" fill="var(--background)" stroke="#f59e0b" stroke-width="1.6" />
+            <text x="1225" y="692" class="ref-lbl">H1: Phun sương</text>
+            <text x="1225" y="710" class="pin-lbl">Theo áp module</text>
+          </g>
+
+          <!-- K4 + Đèn -->
+          <g class="comp" data-info="relay" data-net="io pwr12">
+            <rect class="comp-body" x="895" y="767" width="215" height="58" rx="4" fill="var(--background)" stroke="#3b82f6" stroke-width="1.6" />
+            <rect x="912" y="785" width="32" height="18" fill="none" stroke="#3b82f6" stroke-width="1.5" />
+            <line x1="912" y1="803" x2="944" y2="785" stroke="#3b82f6" stroke-width="1.2" />
+            <line x1="944" y1="795" x2="960" y2="795" stroke="#64748b" stroke-width="1.5" />
+            <line x1="960" y1="795" x2="960" y2="819" stroke="#64748b" stroke-width="1.5" />
+            <line x1="1055" y1="785" x2="1075" y2="785" stroke="#f59e0b" stroke-width="2" />
+            <line x1="1075" y1="785" x2="1095" y2="776" stroke="#f59e0b" stroke-width="2" />
+            <line x1="1095" y1="785" x2="1110" y2="785" stroke="#f59e0b" stroke-width="2" />
+            <text x="968" y="789" class="ref-lbl">K4: Relay Đèn</text>
+            <text x="968" y="807" class="pin-lbl">12V hoặc 220V cách ly</text>
+          </g>
+          <g class="comp" data-info="light" data-net="io pwr12">
+            <rect class="comp-body" x="1215" y="767" width="110" height="54" rx="4" fill="var(--background)" stroke="#f59e0b" stroke-width="1.6" />
+            <text x="1225" y="789" class="ref-lbl">L1: Đèn LED</text>
+            <text x="1225" y="807" class="pin-lbl">Quang hợp</text>
+          </g>
+
+          <!-- Sheet Title Block -->
+          <rect x="1030" y="920" width="436" height="46" fill="var(--card)" stroke="var(--border)" stroke-width="1" />
+          <text x="1042" y="938" class="ref-lbl">SCHEMATIC FULL — DỰ ÁN NHÀ KÍNH THÔNG MINH (PLC_HOUSE)</text>
+          <text x="1042" y="956" class="pin-lbl">PLC S7-1200 1214C (192.168.0.2) | ESP32 COM3 | Rev 3.0 Full</text>
+        </svg>
+      </div>
+
+      <div class="side-panel">
+        <h2 id="infoTitle">Chi tiết chân &amp; Lưu ý lắp đặt thực tế</h2>
+        <div id="infoBody">
+          <p style="color:var(--muted); margin-top:0;">Bấm vào bất kỳ linh kiện hoặc đường dây nào bên trái để tra cứu chi tiết.</p>
+          <div class="alert">
+            <strong>2 LƯU Ý SỐNG CÒN TỪ ẢNH TỦ ĐIỆN CỦA BẠN:</strong><br/>
+            1. <strong>Module 4 Relay đỏ trên DIN rail:</strong> Hãy đọc mã trên lưng 4 cục relay xanh (<code>SRD-05VDC</code>, <code>12VDC</code> hay <code>24VDC</code>). Nếu là <strong>5VDC/12VDC</strong>, tuyệt đối <strong>KHÔNG</strong> đưa thẳng +24V từ PLC vào chân VCC/IN (sẽ cháy ngay opto/cuộn hút — phải cấp đúng nguồn 5V/12V và đệm trở 4.7kΩ–10kΩ / opto hoặc đổi sang relay 24VDC).<br/>
+            2. <strong>ESP32 gắn sát Quạt &amp; Bơm RS385:</strong> Bọc che chống nước và <strong>bắt buộc</strong> hàn Diode <code>1N5819</code> + tụ <code>100nF</code> ngay đầu motor bơm + tụ <code>470µF</code> chân <code>VIN-GND</code> ESP32.
+          </div>
+          <div class="tip">
+            <strong>Trạng thái code đã nạp:</strong><br/>
+            • PLC: <code>House_PLC_Ready.ap16</code> (Port <code>502</code> đã <strong>OPEN</strong>)<br/>
+            • ESP32: Đã nạp qua <code>COM3</code> (Web + CSV + MQTT/Telegram)<br/>
+            • Nếu cắm PLC vào Router <code>192.168.1.1</code>, đổi IP PLC sang <code>192.168.1.200</code>.
+          </div>
+        </div>
+
+        <div class="legend">
+          <span><i class="dot" style="background:#ec4899"></i>220VAC</span>
+          <span><i class="dot" style="background:#ef4444"></i>+24VDC</span>
+          <span><i class="dot" style="background:#f59e0b"></i>+12VDC</span>
+          <span><i class="dot" style="background:#fb923c"></i>+5VDC</span>
+          <span><i class="dot" style="background:#10b981"></i>+3.3V / Data</span>
+          <span><i class="dot" style="background:#3b82f6"></i>PLC I/O 24V</span>
+          <span><i class="dot" style="background:#38bdf8"></i>PROFINET</span>
+          <span><i class="dot" style="background:#64748b"></i>0V / GND</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- Bảng Netlist Full -->
+    <div class="grid-2">
+      <div class="bottom-card">
+        <h2>Bảng Đấu Dây Phần Mạch Điện Tử (ESP32 &amp; 4 Cảm biến)</h2>
+        <table>
+          <thead><tr><th>Linh kiện</th><th>Chân linh kiện</th><th>Đấu tới ESP32 / Nguồn</th><th>Ghi chú kỹ thuật</th></tr></thead>
+          <tbody>
+            <tr><td><strong>DHT22 #1</strong> (Trong nhà)</td><td><code>+</code> / <code>OUT</code> / <code>-</code></td><td><code>3V3</code> / <code>GPIO 4</code> / <code>GND</code></td><td>Đặt thoáng khí, tránh hơi sương phun trực tiếp</td></tr>
+            <tr><td><strong>DHT22 #2</strong> (Ngoài/V2)</td><td><code>+</code> / <code>OUT</code> / <code>-</code></td><td><code>3V3</code> / <code>GPIO 18</code> / <code>GND</code></td><td>Đặt ngoài nhà (có mái che nắng) đo ΔT</td></tr>
+            <tr><td><strong>BH1750FVI</strong> (Ánh sáng)</td><td><code>VCC</code> / <code>GND</code> / <code>SDA</code> / <code>SCL</code> / <code>ADDR</code></td><td><code>3V3</code> / <code>GND</code> / <code>GPIO 21</code> / <code>GPIO 22</code> / <code>GND</code></td><td><code>ADDR → GND</code> cố định địa chỉ <code>0x23</code></td></tr>
+            <tr><td><strong>Soil Moisture V2.0</strong></td><td><code>VCC (Đỏ)</code> / <code>AOUT (Vàng)</code> / <code>GND (Đen)</code></td><td><code>3V3</code> / <code>GPIO 34</code> / <code>GND</code></td><td><strong>KHÔNG cấp 5V</strong> để bảo vệ chân ADC ESP32</td></tr>
+            <tr><td><strong>ESP32 DevKit V1</strong></td><td><code>VIN</code> / <code>GND</code></td><td>Buck <code>5V OUT+</code> / <code>0V chung</code></td><td>Gắn thêm tụ <code>470µF/10V</code> giữa VIN–GND</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="bottom-card">
+        <h2>Bảng Đấu Dây Tủ Điện PLC S7-1200 (1214C) &amp; Tải 12V</h2>
+        <table>
+          <thead><tr><th>Thiết bị</th><th>Đầu dây / Chân</th><th>Đấu tới PLC / Nguồn</th><th>Ghi chú an toàn</th></tr></thead>
+          <tbody>
+            <tr><td><strong>PLC Nguồn &amp; DI</strong></td><td><code>L+</code> / <code>M</code> / <code>1M</code></td><td><code>+24V</code> / <code>0V</code> / <code>0V</code></td><td>Đấu kiểu Sink tiêu chuẩn (tín hiệu vào kích +24V)</td></tr>
+            <tr><td><strong>Phao CTP5</strong></td><td>2 dây không phân cực</td><td>1 dây <code>+24V</code>, 1 dây <code>PLC I0.0</code></td><td>Khóa cứng Bơm &amp; Phun sương khi hết nước</td></tr>
+            <tr><td><strong>PLC Nguồn DO (X12)</strong></td><td><code>3L+</code> / <code>3M</code></td><td><code>+24V</code> / <code>0V</code></td><td>Cấp nguồn cho nhóm ngõ ra <code>Q0.0..Q0.3</code></td></tr>
+            <tr><td><strong>4 Relay K1..K4</strong></td><td><code>IN1..4</code> / <code>DC-</code> / <code>COM</code> / <code>NO</code></td><td><code>Q0.0..3</code> / <code>0V</code> / <code>+12V (U1)</code> / Tải</td><td>Kiểm tra đúng áp cuộn Relay đỏ (24V vs 5V)!</td></tr>
+            <tr><td><strong>Quạt 12V &amp; Bơm RS385</strong></td><td>Cực <code>(+)</code> / <code>(-)</code></td><td><code>NO (K1/K2)</code> / <code>0V chung</code></td><td>Bắt buộc Diode <code>1N5819</code> + Tụ <code>100nF</code> tại motor</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const infoMap = {
+      mcb: { title: "MCB1 — Aptomat 2P 6A (220VAC)", html: "<p>Bảo vệ ngắn mạch và quá tải cho nguồn tổng 24VDC. Nên có dây tiếp địa PE nối vỏ nguồn tổ ong và thanh DIN rail.</p>" },
+      ac_in: { title: "Nguồn AC 220V (L / N / PE)", html: "<p>Cấp qua MCB 2P vào cọc L, N, PE của nguồn tổ ong 24VDC.</p>" },
+      psu24: { title: "PSU1 — Nguồn Tổ Ong 24VDC (≥ 3A)", html: "<p>Cấp nguồn tổng +24V / 0V cho PLC S7-1200 (<code>L+/M</code> và <code>3L+/3M</code>), HMI, Buck LM2596HVS (12V) và Buck 5V.</p>" },
+      lm2596: { title: "U1 — Buck LM2596HVS (24V → 12.0V)", html: "<p><code>IN+</code> ← +24V, <code>IN-</code> ← 0V. <strong>Bắt buộc</strong> vặn biến trở và đo VOM đúng <strong>12.0V</strong> ở <code>OUT+</code> trước khi cấp cho Quạt &amp; Bơm RS385.</p>" },
+      buck5v: { title: "U2 — Mạch hạ áp 5V (24V → 5.0V)", html: "<p>Cấp 5V vào chân <code>VIN</code> của ESP32. Gắn thêm tụ hóa <code>470µF/10V</code> ngay chân VIN-GND để tránh sụt áp Brownout khi phát Wi-Fi.</p>" },
+      dht1: { title: "S1 — DHT22 #1 (Trong nhà kính)", html: "<p><code>+</code> → 3.3V | <code>OUT</code> → <code>GPIO 4</code> | <code>-</code> → GND. Đặt ở vị trí thoáng gió, tránh hơi sương phun trực tiếp vào đầu đo.</p>" },
+      dht2: { title: "S2 — DHT22 #2 (Ngoài môi trường / Vùng 2)", html: "<p><code>+</code> → 3.3V | <code>OUT</code> → <code>GPIO 18</code> | <code>-</code> → GND. Dùng đo đối chứng <code>ΔT = T2 - T1</code>.</p>" },
+      bh1750: { title: "S3 — BH1750FVI (Ánh sáng I2C)", html: "<p><code>VCC</code> → 3.3V | <code>GND</code> → GND | <code>ADDR</code> → GND (địa chỉ <code>0x23</code>) | <code>SDA</code> → <code>GPIO 21</code> | <code>SCL</code> → <code>GPIO 22</code>.</p>" },
+      soil: { title: "S4 — Capacitive Soil Moisture Sensor V2.0", html: "<p><strong>BẮT BUỘC</strong> cấp <code>VCC = 3.3V</code> (dây đỏ) để không quá áp chân ADC! <code>AOUT</code> (vàng) → <code>GPIO 34</code> | <code>GND</code> (đen) → GND.</p>" },
+      esp32: { title: "U3 — ESP32 DevKit V1 (Gateway + Web + IoT)", html: "<p>Đã nạp firmware qua <code>COM3</code>. Đọc 4 cảm biến, gửi Modbus TCP sang PLC (Port 502), hiển thị Web Dashboard + đồ thị + tải CSV + MQTT/Telegram.</p>" },
+      ctp5: { title: "SW_CTP5 — Công tắc phao mực nước", html: "<p>1 dây nối <code>+24V</code>, 1 dây nối <code>PLC I0.0</code>. Khi đủ nước (<code>I0.0 = 1</code>) mới cho phép chạy Bơm và Phun sương.</p>" },
+      sw_auto: { title: "SW1 — Công tắc dự phòng (I0.1)", html: "<p>Hiện trong <code>House_PLC_Ready.ap16</code> chế độ Auto/Manual được điều khiển qua <code>DB_HMI_House.AutoMode</code> (mặc định Auto).</p>" },
+      plc: { title: "PLC1 — Siemens S7-1200 CPU 1214C DC/DC/DC", html: "<p><code>6ES7 214-1AG40-0XB0</code> (V4.3), IP <code>192.168.0.2</code>. Đã nạp sẵn chương trình &amp; mở Port <code>502</code>. Cổng X10: <code>L+/M/1M/I0.0</code>; Cổng X12: <code>3L+/3M/Q0.0..Q0.3</code>.</p>" },
+      relay: { title: "K1..K4 — Module 4 Relay (Kiểm tra kỹ điện áp!)", html: "<p>Nếu là module <strong>24VDC</strong>: đấu thẳng <code>Q0.0..Q0.3</code> vào <code>IN1..4</code>. Nếu là module <strong>5VDC/12VDC</strong> như mạch Arduino đỏ: <strong>KHÔNG</strong> đưa thẳng +24V vào VCC/IN — phải cấp nguồn 5V/12V đúng áp và dùng mạch đệm opto/trở hạn dòng!</p>" },
+      fan: { title: "M1 — Quạt 12V (Q0.0)", html: "<p>Dây đỏ (+) đấu sau NO Relay K1, dây đen (-) về 0V. Hàn Diode 1N5819 ngược cực tại 2 đầu dây quạt.</p>" },
+      pump: { title: "M2 — Bơm RS385 6-12VDC (Q0.1)", html: "<p>Cực (+) chấm đỏ đấu sau NO Relay K2, cực (-) về 0V. <strong>Bắt buộc</strong> hàn Diode <code>1N5819</code> + tụ gốm <code>100nF</code> sát 2 chân motor để không làm treo ESP32.</p>" },
+      mist: { title: "H1 — Phun sương tạo ẩm (Q0.2)", html: "<p>Đấu qua tiếp điểm NO Relay K3 theo đúng điện áp mạch phun sương (5V hoặc 12V).</p>" },
+      light: { title: "L1 — Đèn trồng cây (Q0.3)", html: "<p>Đấu qua tiếp điểm NO Relay K4. Nếu dùng đèn 220VAC thì tách riêng tiếp điểm COM/NO của K4 ra khỏi nguồn 12V.</p>" },
+      hmi: { title: "HMI1 — Màn hình HMI", html: "<p>Nguồn 24VDC. Kết nối mạng LAN vào Router chung với PLC để đọc/ghi <code>DB_HMI_House</code>.</p>" },
+      router: { title: "SW1 — Switch / Router Wi-Fi", html: "<p>Khi chạy thực tế không cần laptop, cắm PLC + HMI vào Router Wi-Fi và đổi IP PLC cùng lớp mạng Router (VD <code>192.168.1.200</code>).</p>" },
+      pc: { title: "PC1 — Laptop (TIA Portal V16)", html: "<p>Card <code>USB2.0 Ethernet Adapter #2</code> đặt IP <code>192.168.0.100</code> khi cắm thẳng với PLC <code>192.168.0.2</code>.</p>" },
+      net24: { title: "NET: +24VDC_BUS", html: "<p>Nguồn chính +24V từ PSU1 cấp cho PLC, HMI, Buck 12V, Buck 5V và cực chung công tắc DI.</p>" },
+      net0v: { title: "NET: 0V_GND_COMMON", html: "<p>Mass 0V nối chung toàn hệ thống (24V, 12V, 5V, 3.3V, ESP32 GND, PLC M/1M/3M).</p>" },
+      net12: { title: "NET: +12VDC_ACTUATORS", html: "<p>Nguồn 12.0V từ LM2596HVS cấp cho chân COM của 4 Relay đóng tải.</p>" },
+      net5: { title: "NET: +5V_VIN", html: "<p>Nguồn 5VDC cấp vào chân VIN ESP32.</p>" },
+      net33: { title: "NET: +3.3V_SENS", html: "<p>Nguồn 3.3V từ ESP32 cấp cho cả 4 cảm biến môi trường.</p>" },
+      sig_dht1: { title: "NET: DHT1_GPIO4", html: "<p>Chân OUT DHT22 #1 → GPIO 4.</p>" },
+      sig_dht2: { title: "NET: DHT2_GPIO18", html: "<p>Chân OUT DHT22 #2 → GPIO 18.</p>" },
+      sig_i2c: { title: "NET: I2C_SDA21/SCL22", html: "<p>BH1750 SDA → GPIO 21, SCL → GPIO 22.</p>" },
+      sig_soil: { title: "NET: SOIL_ADC34", html: "<p>Soil Moisture V2.0 AOUT → GPIO 34.</p>" },
+      io_float: { title: "NET: DI_I0.0", html: "<p>Tín hiệu +24V từ phao CTP5 → I0.0 PLC.</p>" },
+      io_auto: { title: "NET: DI_I0.1", html: "<p>Ngõ vào số dự phòng I0.1.</p>" },
+      io_q0: { title: "NET: Q0.0_FAN", html: "<p>PLC Q0.0 → Relay K1 (Quạt).</p>" },
+      io_q1: { title: "NET: Q0.1_PUMP", html: "<p>PLC Q0.1 → Relay K2 (Bơm RS385).</p>" },
+      io_q2: { title: "NET: Q0.2_MIST", html: "<p>PLC Q0.2 → Relay K3 (Phun sương).</p>" },
+      io_q3: { title: "NET: Q0.3_LIGHT", html: "<p>PLC Q0.3 → Relay K4 (Đèn).</p>" },
+      act_fan: { title: "Tải Quạt 12V", html: "<p>Nối sau NO K1 và 0V.</p>" },
+      act_pump: { title: "Tải Bơm RS385", html: "<p>Nối sau NO K2 và 0V (kèm Diode + 100nF).</p>" },
+      act_mist: { title: "Tải Phun sương", html: "<p>Nối sau NO K3 và 0V.</p>" },
+      act_light: { title: "Tải Đèn LED", html: "<p>Nối sau NO K4 và 0V.</p>" },
+      net_lan: { title: "NET: PROFINET", html: "<p>Ethernet RJ45 kết nối PLC, HMI, PC.</p>" },
+      net_wifi: { title: "NET: Wi-Fi Modbus TCP", html: "<p>ESP32 ↔ PLC Port 502.</p>" }
+    };
+
+    const comps = document.querySelectorAll('.comp');
+    const netGroups = document.querySelectorAll('.net-group');
+    const wires = document.querySelectorAll('.net-wire');
+    const filterBtns = document.querySelectorAll('.filter-btn');
+
+    function showInfo(key) {
+      const item = infoMap[key];
+      if (!item) return;
+      document.getElementById('infoTitle').textContent = item.title;
+      document.getElementById('infoBody').innerHTML = item.html;
+    }
+
+    comps.forEach(c => {
+      c.addEventListener('click', () => {
+        showInfo(c.dataset.info);
+        const nets = (c.dataset.net || '').split(' ');
+        comps.forEach(x => x.classList.remove('dimmed'));
+        netGroups.forEach(ng => {
+          const match = nets.includes(ng.dataset.net);
+          ng.querySelectorAll('.net-wire').forEach(w => {
+            w.classList.toggle('dimmed', !match);
+            w.classList.toggle('net-active', match);
+          });
+        });
+      });
+    });
+
+    wires.forEach(w => {
+      w.addEventListener('click', (e) => {
+        e.stopPropagation();
+        showInfo(w.dataset.info);
+        wires.forEach(x => {
+          x.classList.toggle('dimmed', x.dataset.info !== w.dataset.info);
+          x.classList.toggle('net-active', x.dataset.info === w.dataset.info);
+        });
+      });
+    });
+
+    filterBtns.forEach(btn => {
+      btn.addEventListener('click', () => {
+        const net = btn.dataset.net;
+        filterBtns.forEach(b => b.className = 'filter-btn');
+        btn.className = 'filter-btn active';
+        if (net === 'all') {
+          comps.forEach(c => c.classList.remove('dimmed'));
+          wires.forEach(w => w.classList.remove('dimmed', 'net-active'));
+        } else {
+          comps.forEach(c => {
+            const nets = (c.dataset.net || '').split(' ');
+            c.classList.toggle('dimmed', !nets.includes(net));
+          });
+          netGroups.forEach(ng => {
+            const match = ng.dataset.net === net;
+            ng.querySelectorAll('.net-wire').forEach(w => {
+              w.classList.toggle('dimmed', !match);
+              w.classList.toggle('net-active', match);
+            });
+          });
+        }
+      });
+    });
+
+    document.getElementById('themeBtn').addEventListener('click', (e) => {
+      document.body.classList.toggle('paper-light');
+      e.target.textContent = document.body.classList.contains('paper-light')
+        ? 'Nền Tối (Màn hình)' : 'Nền Giấy Trắng (In)';
+    });
+  </script>
+</body>
+</html>
