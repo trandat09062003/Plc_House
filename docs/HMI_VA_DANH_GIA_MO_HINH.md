@@ -6,18 +6,17 @@ Tài liệu này bổ sung cho [HUONG_DAN_PLC_HOUSE.md](./HUONG_DAN_PLC_HOUSE.md
 
 ## 1. Bảng Tag HMI (`DB_HMI_House`) nối với `FB_Greenhouse_Control`
 
-Trong TIA Portal V16, tạo một Global Data Block tên **`DB_HMI_House`** chứa các biến sau để gắn lên màn hình HMI (WinCC / Weintek) và nối trực tiếp vào các chân của khối `FB_Greenhouse_Control`:
+Trong TIA Portal V17, tạo một Global Data Block tên **`DB_HMI_House`** chứa các biến sau để gắn lên màn hình HMI (WinCC / Weintek) và nối trực tiếp vào các chân của khối `FB_Greenhouse_Control`:
 
 | Nhóm | Tên Tag trong `DB_HMI_House` | Kiểu | Giá trị mặc định | Nối vào chân `FB_Greenhouse_Control` | Chức năng trên HMI |
 | :--- | :--- | :--- | :--- | :--- | :--- |
 | **Chế độ** | `AutoMode` | `Bool` | `TRUE` | `i_AutoMode` (hoặc OR với `I0.1`) | Chọn Auto / Manual |
-| **Manual** | `ManFan`, `ManPump`, `ManMist`, `ManLight` | `Bool` | `FALSE` | `i_ManFan..i_ManLight` | Nút bật/tắt tay từng tải |
+| **Manual** | `ManFan`, `ManPump`, `ManLight` | `Bool` | `FALSE` | `i_ManFan`, `i_ManPump`, `i_ManLight` | Nút bật/tắt tay Quạt, Bơm, Đèn LED |
 | **Ngưỡng** | `SetTempHigh` | `Real` | `30.0` | `i_SetTempHigh` | Nhiệt độ bật quạt ($^\circ\text{C}$) |
 | | `SetTempHyst` | `Real` | `2.0` | `i_SetTempHyst` | Độ trễ tắt quạt ($^\circ\text{C}$) |
 | | `AlarmTempMax` / `Min` | `Real` | `36.0` / `15.0` | `i_AlarmTempMax` / `Min` | Ngưỡng báo quá nhiệt / quá lạnh |
 | | `SetSoilLow` / `High` | `Int` | `40` / `65` | `i_SetSoilLow` / `High` | Ngưỡng bật / tắt bơm tưới (`%`) |
-| | `SetHumLow` / `High` | `Real` | `60.0` / `75.0` | `i_SetHumLow` / `High` | Ngưỡng bật / tắt phun sương (`%`) |
-| | `SetLuxLow` / `High` | `Int` | `500` / `1200` | `i_SetLuxLow` / `High` | Ngưỡng bật / tắt đèn (`lx`) |
+| | `SetLuxLow` / `High` | `Int` | `500` / `1200` | `i_SetLuxLow` / `High` | Ngưỡng bật / tắt đèn LED (`lx`) |
 | **PI Nhiệt** | `PidEnable` | `Bool` | `FALSE` | `i_PidEnable` | `0`: ON/OFF; `1`: PI PWM `10s` |
 | | `PidSetpoint` | `Real` | `28.0` | `i_PidSetpoint` | Nhiệt độ mục tiêu PI ($^\circ\text{C}$) |
 | | `PidKp` / `PidTi` | `Real` | `25.0` / `120.0` | `i_PidKp` / `i_PidTi` | Tham số bộ PI ($K_p$, $T_i$) |
@@ -32,13 +31,13 @@ Trong TIA Portal V16, tạo một Global Data Block tên **`DB_HMI_House`** ch�
 
 1. **Màn hình 1 — Giám sát tổng quan (Overview):**
    - Sơ đồ nhà kính trực quan, hiển thị `q_Temp1_C`, `q_Hum1_Pct`, `q_Temp2_C`, `q_Hum2_Pct`, `q_TempDiff_C` ($\Delta T$), `q_Soil_Pct`, `q_Lux`.
-   - Đèn báo trạng thái: `q_Fan`, `q_Pump`, `q_Mist`, `q_Light`, mức nước `I0.0`, trạng thái `q_EspOnline` và đồng hồ `q_RtcHour : q_RtcMin`.
+   - Đèn báo trạng thái: `q_Fan`, `q_Pump`, `q_Light`, mức nước `I0.0`, trạng thái `q_EspOnline` và đồng hồ `q_RtcHour : q_RtcMin`.
 2. **Màn hình 2 — Điều khiển Auto / Manual:**
    - Công tắc chuyển chế độ `Auto` / `Manual`.
-   - 4 nút nhấn giữ/đảo trạng thái cho Quạt, Bơm, Phun sương, Đèn (ẩn hoặc khóa khi đang ở chế độ `Auto`).
-   - Hiển thị khóa liên động phao `CTP5`: nếu `I0.0 = 0`, báo đỏ *"Cạn nước - Khóa bơm & phun sương"*.
+   - 3 nút nhấn giữ/đảo trạng thái cho Quạt, Bơm, Đèn LED (ẩn hoặc khóa khi đang ở chế độ `Auto`).
+   - Hiển thị khóa liên động phao `CTP5`: nếu `I0.0 = 0`, báo đỏ *"Cạn nước - Khóa bơm"*.
 3. **Màn hình 3 — Cài đặt Ngưỡng, Lịch tưới & PI:**
-   - Các ô I/O Field nhập ngưỡng Nhiệt độ, Độ ẩm không khí, Độ ẩm đất, Ánh sáng.
+   - Các ô I/O Field nhập ngưỡng Nhiệt độ, Độ ẩm đất, Ánh sáng.
    - Bảng bật/tắt 2 khung giờ tưới RTC và thời gian tưới (`s`).
    - Công tắc chọn **ON/OFF Hysteresis** vs **PI PWM 10s** kèm ô nhập `Setpoint`, `Kp`, `Ti`, thanh hiển thị `q_PiOutputPct` (`0..100%`).
 4. **Màn hình 4 — Đồ thị & Đánh giá (Trends & Evaluation):**

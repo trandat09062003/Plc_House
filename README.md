@@ -9,13 +9,12 @@ Dự án thiết kế và xây dựng mô hình nhà kính mini điều khiển 
 - **Đo lường đa thông số môi trường:**
   - 2 cảm biến nhiệt độ & độ ẩm không khí **DHT22** (đặt trong nhà kính và ngoài môi trường/vùng 2 để tính độ chênh $\Delta T = T_{\text{ngoài}} - T_{\text{trong}}$).
   - Cảm biến cường độ ánh sáng **BH1750FVI** (giao tiếp I2C, đơn vị Lux).
-  - Cảm biến độ ẩm đất điện dung **Capacitive Soil Moisture V2.0 / V1.2** (Analog `0–3.3V`, hiệu chuẩn điểm khô/ướt ra `0–100%`).
+  - Cảm biến độ ẩm đất điện dung **Capacitive Soil Moisture V2.0 / V1.2** (nuôi `5V`, qua cầu phân áp `10kΩ/10kΩ` vào `GPIO 34` dải `0–3.3V`, hiệu chuẩn điểm khô/ướt ra `0–100%`).
   - Công tắc phao mực nước **CTP5** đấu trực tiếp về ngõ vào số PLC.
-- **Điều khiển 4 cơ cấu chấp hành qua Relay cách ly:**
+- **Điều khiển 3 cơ cấu chấp hành qua Relay cách ly:**
   - Quạt thông gió / làm mát 12V (`Q0.0`).
   - Bơm nước tưới đất **RS385** 6–12VDC (`Q0.1`).
-  - Mạch phun sương tạo ẩm (`Q0.2`).
-  - Đèn LED bổ sung ánh sáng (`Q0.3`).
+  - Đèn LED bổ sung ánh sáng (`Q0.3`). *(Không dùng phun sương, bỏ trống `Q0.2`.)*
 - **Các chế độ vận hành & thuật toán trên PLC:**
   - Chế độ **Auto / Manual** (chuyển đổi và điều khiển tay qua HMI).
   - Đặt ngưỡng bật/tắt kèm độ trễ **Hysteresis** tránh đóng ngắt relay liên tục.
@@ -34,16 +33,16 @@ Dự án thiết kế và xây dựng mô hình nhà kính mini điều khiển 
 Plc_House/
 ├── esp32_house/
 │   └── esp32_house.ino                 # Firmware ESP32: đọc 4 cảm biến, Modbus TCP, Web UI, CSV, MQTT/Telegram
-├── House_PLC_Ready/
-│   └── House_PLC_Ready.ap16            # Project TIA Portal V16 đã cấu hình đầy đủ (CPU 1214C, OB1, FB, DB)
+├── House_PLC_Ready_V17/
+│   └── House_PLC_Ready_V17.ap17        # Project TIA Portal V17 đã cấu hình đầy đủ (CPU 1214C, OB1, FB, DB)
 ├── docs/
 │   ├── HUONG_DAN_PLC_HOUSE.md          # Hướng dẫn đấu nối phần cứng và cấu hình tổng thể
 │   ├── HMI_VA_DANH_GIA_MO_HINH.md      # Bảng Tag HMI, thiết kế 5 màn hình & quy trình đánh giá thông số đặt
-│   └── HUONG_DAN_NAP_TIA_V16_KHI_BI_LAG.md # Khắc phục treo TIA V16 & nạp code qua TIA Openness
+│   └── HUONG_DAN_NAP_TIA_V16_KHI_BI_LAG.md # Khắc phục treo TIA & nạp code qua TIA Openness V17
 ├── plc_s7_1200_house.scl               # Mã nguồn SCL: FB_Greenhouse_Control và các Data Block
 ├── so_do_dau_noi.html                  # Sơ đồ nguyên lý schematic tương tác (Pin-to-Pin + Netlist + chế độ in)
-├── TiaHouseBuilder.cs                  # Công cụ C# (TIA Openness) tạo project TIA V16 không qua Catalog UI
-└── TiaDeploy.cs                        # Công cụ C# (TIA Openness) sinh OB1, biên dịch và nạp xuống PLC
+├── TiaHouseBuilder.cs                  # Công cụ C# (TIA Openness V17) tạo project TIA V17 không qua Catalog UI
+└── TiaDeploy.cs                        # Công cụ C# (TIA Openness V17) sinh OB1, biên dịch và nạp xuống PLC
 ```
 
 ---
@@ -58,9 +57,9 @@ Plc_House/
                                       ▼
 [Phao CTP5 (I0.0)] ───────────► [PLC S7-1200 1214C] ◄──(PROFINET)──► [HMI]
                                       │
-                        DO: Q0.0..Q0.3 (24VDC)
+                     DO: Q0.0, Q0.1, Q0.3 (24VDC)
                                       ▼
-[Nguồn 24V → LM2596HVS 12V] ──► [4 Relay] ──► [Quạt 12V | Bơm RS385 | Phun sương | Đèn]
+[Nguồn 24V → LM2596HVS 12V] ──► [3 Relay] ──► [Quạt 12V | Bơm RS385 | Đèn LED]
 ```
 
 **Nguyên tắc thiết kế:**
@@ -80,22 +79,22 @@ Xem bản vẽ nguyên lý tương tác chi tiết từng chân tại file [so_d
 | `1M` (X10) | `0V` chung (`-V`) | Đấu kiểu Sink cho ngõ vào số |
 | `I0.0` (X10) | Công tắc phao `CTP5` (dây kia nối `+24V`) | Đủ nước = `1`, Cạn nước = `0` (khóa bơm) |
 | `3L+` / `3M` (X12) | `+24V` / `0V` | Cấp nguồn cho cụm ngõ ra số |
-| `Q0.0` (X12) | Relay K1 → Quạt 12V | Gắn Diode `1N5819` ngược cực tại quạt |
-| `Q0.1` (X12) | Relay K2 → Bơm nước `RS385` | Bắt buộc hàn Diode `1N5819` + tụ `100nF` sát motor |
-| `Q0.2` (X12) | Relay K3 → Mạch phun sương | Khóa liên động theo phao `I0.0` |
-| `Q0.3` (X12) | Relay K4 → Đèn LED trồng cây | Tách tiếp điểm riêng nếu dùng đèn 220VAC |
-| `X1` (PROFINET) | Switch / Router LAN | IP mặc định project: `192.168.0.2` |
+| `Q0.0` (X12) | Relay Quạt → Quạt 12V | Gắn Diode `1N5819` ngược cực tại quạt |
+| `Q0.1` (X12) | Relay Bơm → Bơm nước `RS385` | Bắt buộc hàn Diode `1N5819` + tụ `100nF` sát motor |
+| `Q0.2` (X12) | *(Để trống)* | Không dùng phun sương |
+| `Q0.3` (X12) | Relay Đèn → Đèn LED chiếu sáng | Tách tiếp điểm riêng nếu dùng đèn 220VAC |
+| `X1` (PROFINET) | Switch / Router LAN | IP thực tế: `192.168.1.200` (hoặc `192.168.0.2`) |
 
 > **Lưu ý kiểm tra module Relay:** Nếu sử dụng module 4 relay mạch Arduino loại cuộn `5VDC` hoặc `12VDC`, không cấp thẳng `+24VDC` từ `Q0.x` vào chân `VCC/IN` mà phải cấp đúng áp `5V/12V` và dùng tầng đệm opto/trở hoặc thay sang relay `24VDC`.
 
-### 4.2. Khối Cảm biến & ESP32 DevKit V1
+### 4.2. Khối Cảm biến & ESP32 DevKit V1 (Toàn bộ dùng bus nguồn `5V`)
 | Thiết bị | Chân trên ESP32 | Nguồn nuôi | Ghi chú |
 | :--- | :--- | :--- | :--- |
-| **DHT22 #1** (Trong nhà) | `GPIO 4` | `3.3V` & `GND` | Đặt thoáng khí, tránh hơi sương phun trực tiếp |
-| **DHT22 #2** (Ngoài / Vùng 2) | `GPIO 18` | `3.3V` & `GND` | Đặt ngoài hộp để đo đối chứng $\Delta T$ |
-| **BH1750FVI** (Ánh sáng) | `SDA = GPIO 21`, `SCL = GPIO 22` | `3.3V` & `GND` | Nối `ADDR` xuống `GND` (địa chỉ `0x23`) |
-| **Soil Moisture V2.0** | `GPIO 34` (`ADC1_CH6`) | **Bắt buộc `3.3V`** | Không cấp `5V` để tránh hỏng ADC ESP32 |
-| **Nguồn ESP32** | `VIN` (`5V`) & `GND` | Buck `24V → 5V` | Nên gắn tụ hóa `470µF/10V` ở `VIN–GND` |
+| **DHT22 #1** (Trong nhà) | `GPIO 4` | `5V` & `GND` | Đặt thoáng khí; dùng module/cầu phân áp `10k/20k` để mức DATA `≤ 3.3V` |
+| **DHT22 #2** (Ngoài / Vùng 2) | `GPIO 18` | `5V` & `GND` | Đặt ngoài hộp đo đối chứng $\Delta T$; bảo vệ mức `≤ 3.3V` |
+| **BH1750FVI** (Ánh sáng) | `SDA = GPIO 21`, `SCL = GPIO 22` | `5V` & `GND` | Mạch GY-302 có ổn áp `3.3V` nội; nối `ADDR → GND` (`0x23`) |
+| **Soil Moisture V2.0** | `GPIO 34` (`ADC1_CH6`) | **`5V` & `GND`** | Đưa `AOUT` qua **cầu phân áp `10kΩ + 10kΩ`** về `GPIO 34` (`≤ 3.3V`) |
+| **Nguồn ESP32** | `VIN` (`5V`) & `GND` | Buck `24V → 5V` | Gắn tụ hóa `470µF/10V` ở `VIN–GND`, nối chung `0V` |
 
 ---
 
@@ -114,7 +113,7 @@ PLC đóng vai trò **Modbus TCP Server** (Port `502`, Unit ID `1`), ESP32 đón
 | `HR[6]` | ESP32 → PLC | `UINT` | Giá trị ADC thô của cảm biến đất (`0..4095`) |
 | `HR[7]` | ESP32 → PLC | `WORD` | Cờ trạng thái cảm biến (`b0`: DHT1, `b1`: DHT2, `b2`: BH1750, `b3`: Soil) |
 | `HR[8]` | ESP32 → PLC | `UINT` | Heartbeat tăng mỗi giây (Watchdog `5s` trên PLC) |
-| `HR[10]` | PLC → ESP32 | `WORD` | Trạng thái (`b0`: Quạt, `b1`: Bơm, `b2`: Sương, `b3`: Đèn, `b4`: Phao, `b5`: Auto, `b6`: PI, `b7`: Lịch tưới) |
+| `HR[10]` | PLC → ESP32 | `WORD` | Trạng thái (`b0`: Quạt, `b1`: Bơm, `b3`: Đèn LED, `b4`: Phao, `b5`: Auto, `b6`: PI, `b7`: Lịch tưới) |
 | `HR[11]` | PLC → ESP32 | `WORD` | Cảnh báo (`b0`: Cạn nước, `b1`: Quá nhiệt, `b2`: Mất ESP32, `b3`: Lỗi cảm biến, `b4`: Timeout bơm, `b5`: Quá lạnh) |
 | `HR[12]` | PLC → ESP32 | `UINT` | Công suất điều khiển PI Quạt (`0..100 %`) |
 | `HR[13]` | PLC → ESP32 | `INT` | Độ chênh nhiệt độ $\Delta T = (T_2 - T_1) \times 10$ |
@@ -141,8 +140,8 @@ arduino-cli upload -p COM3 --fqbn esp32:esp32:esp32 .\esp32_house
    - Nhúng đầu dò vào nước đến vạch giới hạn → bấm **Chốt điểm ƯỚT (`100%`)** (`CAL_WET`).
 
 ### 6.3. Nạp chương trình PLC S7-1200
-- **Cách chuẩn:** Mở [House_PLC_Ready/House_PLC_Ready.ap16](House_PLC_Ready/House_PLC_Ready.ap16) bằng TIA Portal V16, kiểm tra địa chỉ IP của PLC phù hợp với lớp mạng Router, vào `Online & diagnostics -> Functions -> Set time of day` để đồng bộ giờ thực cho lịch tưới, sau đó Compile và Download (`Ctrl + L`).
-- **Nếu TIA Portal V16 bị treo khi chọn CPU hoặc muốn nạp tự động từ dòng lệnh:** Xem chi tiết tại [docs/HUONG_DAN_NAP_TIA_V16_KHI_BI_LAG.md](docs/HUONG_DAN_NAP_TIA_V16_KHI_BI_LAG.md).
+- **Cách chuẩn:** Mở [House_PLC_Ready_V17/House_PLC_Ready_V17.ap17](House_PLC_Ready_V17/House_PLC_Ready_V17.ap17) bằng TIA Portal V17, kiểm tra địa chỉ IP của PLC phù hợp với lớp mạng Router, vào `Online & diagnostics -> Functions -> Set time of day` để đồng bộ giờ thực cho lịch tưới, sau đó Compile và Download (`Ctrl + L`).
+- **Nếu muốn tạo mới project hoặc nạp tự động từ dòng lệnh qua TIA Openness V17:** Xem chi tiết tại [docs/HUONG_DAN_NAP_TIA_V16_KHI_BI_LAG.md](docs/HUONG_DAN_NAP_TIA_V16_KHI_BI_LAG.md).
 
 ---
 
@@ -154,3 +153,4 @@ Từ file CSV và các màn hình HMI thiết kế theo [docs/HMI_VA_DANH_GIA_MO
 - Độ chênh nhiệt độ giữa ngoài trời và trong nhà kính ($\Delta T = T_2 - T_1$).
 - So sánh sai số xác lập $e_{ss}$ và tần suất đóng cắt relay giữa **ON/OFF Hysteresis** và **PI Time-Proportional (`10s`)**.
 - Tỷ lệ phần trăm thời gian hệ thống duy trì được nhiệt độ nằm trong dải cho phép (`InBand_Pct`, mặc định $\pm 1.5^\circ\text{C}$ quanh Setpoint).
+

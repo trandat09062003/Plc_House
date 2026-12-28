@@ -11,8 +11,8 @@ using Siemens.Engineering.SW.Blocks;
 
 class Program
 {
-    static readonly string PublicApiDir = @"C:\Program Files\Siemens\Automation\Portal V16\PublicAPI\V16";
-    static readonly string BinDir = @"C:\Program Files\Siemens\Automation\Portal V16\Bin";
+    static readonly string PublicApiDir = @"C:\Program Files\Siemens\Automation\Portal V17\PublicAPI\V17";
+    static readonly string BinDir = @"C:\Program Files\Siemens\Automation\Portal V17\Bin";
     [ThreadStatic]
     static HashSet<string> _resolving;
 
@@ -71,7 +71,7 @@ class Program
             try { Directory.Delete(d, true); } catch { }
         }
 
-        string projName = "House_PLC_Ready";
+        string projName = "House_PLC_Ready_V17";
         string tmpDir = Path.Combine(Path.GetTempPath(), "plc_house_tmp");
         Directory.CreateDirectory(tmpDir);
 
@@ -125,7 +125,6 @@ class Program
             "      AutoMode : Bool := TRUE;\r\n" +
             "      ManFan : Bool := FALSE;\r\n" +
             "      ManPump : Bool := FALSE;\r\n" +
-            "      ManMist : Bool := FALSE;\r\n" +
             "      ManLight : Bool := FALSE;\r\n" +
             "      AlarmReset : Bool := FALSE;\r\n" +
             "      EvalReset : Bool := FALSE;\r\n" +
@@ -135,8 +134,6 @@ class Program
             "      AlarmTempMin : Real := 15.0;\r\n" +
             "      SetSoilLow : Int := 40;\r\n" +
             "      SetSoilHigh : Int := 65;\r\n" +
-            "      SetHumLow : Real := 60.0;\r\n" +
-            "      SetHumHigh : Real := 75.0;\r\n" +
             "      SetLuxLow : Int := 500;\r\n" +
             "      SetLuxHigh : Int := 1200;\r\n" +
             "      PidEnable : Bool := FALSE;\r\n" +
@@ -158,7 +155,7 @@ class Program
 
         try
         {
-            Console.WriteLine("[1/5] Khoi tao TIA Portal V16...");
+            Console.WriteLine("[1/5] Khoi tao TIA Portal V17...");
             Console.Out.Flush();
             using (var tia = new TiaPortal(TiaPortalMode.WithoutUserInterface))
             {
@@ -175,7 +172,7 @@ class Program
                         var netIf = subItem.GetService<NetworkInterface>();
                         if (netIf != null && netIf.Nodes.Count > 0)
                         {
-                            try { netIf.Nodes[0].SetAttribute("Address", "192.168.0.2"); } catch { }
+                            try { netIf.Nodes[0].SetAttribute("Address", "192.168.1.200"); } catch { }
                         }
                     }
                 }
@@ -192,9 +189,11 @@ class Program
                     Console.WriteLine("  * " + b.Name);
 
                 var comp = plcSoftware.GetService<ICompilable>();
+                int compileErrors = 0;
                 if (comp != null)
                 {
                     var res = comp.Compile();
+                    compileErrors = res.ErrorCount;
                     Console.WriteLine("Compile State=" + res.State + " Errors=" + res.ErrorCount);
                 }
 
@@ -208,8 +207,8 @@ class Program
                 }
 
                 project.Save();
-                Console.WriteLine("SAVED=" + Path.Combine(projRoot, projName, projName + ".ap16"));
-                return 0;
+                Console.WriteLine("SAVED=" + Path.Combine(projRoot, projName, projName + ".ap17"));
+                return compileErrors > 0 ? 1 : 0;
             }
         }
         catch (Exception ex)

@@ -1,4 +1,5 @@
 #include <WiFi.h>
+#include <ESPmDNS.h>
 #include <WiFiClientSecure.h>
 #include <WebServer.h>
 #include <Preferences.h>
@@ -10,11 +11,11 @@
  * Firmware ESP32 Sensor & IoT Gateway - Nha kinh Thong minh (PLC_House)
  * Dong bo hoan toan voi so_do_dau_noi.html va PLC Siemens S7-1200 (192.168.0.2:502)
  *
- * SO DO CHAN ESP32 DEVKIT V1 (KHONG CAN THU VIEN NGOAI):
- * - DHT22 #1 (Trong nha kinh): GPIO 4   (VCC -> 3.3V, GND -> GND)
- * - DHT22 #2 (Ngoai / Vung 2): GPIO 18  (VCC -> 3.3V, GND -> GND)
- * - BH1750FVI (Anh sang I2C):  SDA = GPIO 21, SCL = GPIO 22, ADDR -> GND (0x23), VCC -> 3.3V
- * - Do am dat dien dung V2.0:  GPIO 34 (ADC1) (BAT BUOC VCC -> 3.3V de bao ve ESP32!)
+ * SO DO CHAN ESP32 DEVKIT V1 (KHONG CAN THU VIEN NGOAI - NGUON CAM BIEN 5V):
+ * - DHT22 #1 (Trong nha kinh): GPIO 4   (VCC -> 5V, GND -> GND, OUT bao ve muc 3.3V / phan ap neu module keo 5V)
+ * - DHT22 #2 (Ngoai / Vung 2): GPIO 18  (VCC -> 5V, GND -> GND, OUT bao ve muc 3.3V / phan ap neu module keo 5V)
+ * - BH1750FVI (Anh sang I2C):  SDA = GPIO 21, SCL = GPIO 22, ADDR -> GND (0x23), VCC -> 5V (mach co on ap 3.3V)
+ * - Do am dat dien dung V2.0:  GPIO 34 (ADC1) (VCC -> 5V, AOUT qua cau phan ap 10k/10k -> GPIO 34 de <= 3.3V!)
  * - Nguon ESP32:               5V (tu Buck 5V vao VIN hoac cap USB) | GND noi chung 0V (M)
  * - LED trang thai onboard:    GPIO 2
  */
@@ -24,12 +25,12 @@ const uint8_t PIN_DHT1       = 4;   // DHT22 #1 (Trong nha)
 const uint8_t PIN_DHT2       = 18;  // DHT22 #2 (Ngoai / Vung 2)
 const uint8_t PIN_I2C_SDA    = 21;  // BH1750 SDA
 const uint8_t PIN_I2C_SCL    = 22;  // BH1750 SCL
-const uint8_t PIN_SOIL_ADC   = 34;  // Soil Moisture V1.2/V2.0 AOUT (ADC1_CH6, 3.3V)
+const uint8_t PIN_SOIL_ADC   = 34;  // Soil Moisture V1.2/V2.0 AOUT qua phan ap 10k/10k -> ADC1_CH6 (<=3.3V)
 const uint8_t PIN_STATUS_LED = 2;   // LED onboard ESP32
 
 // ==================== THAM SO MAC DINH & HIEU CHUAN ====================
-uint16_t soilDryRaw = 3200; // Gia tri ADC khi cam bien dat de KHO ngoai khong khi
-uint16_t soilWetRaw = 1300; // Gia tri ADC khi nhung trong nuoc / dat bao hoa
+uint16_t soilDryRaw = 2550; // Gia tri ADC khi cam bien 5V + phan ap 10k/10k de KHO (chot lai bang CAL_DRY)
+uint16_t soilWetRaw = 850;  // Gia tri ADC khi cam bien 5V + phan ap 10k/10k nhung NUOC (chot lai bang CAL_WET)
 
 Preferences prefs;
 WebServer webServer(80);
@@ -38,6 +39,11 @@ WiFiClient mqttClient;
 
 String wifiSsid       = "";
 String wifiPass       = "";
+String staticIpStr    = "192.168.1.201";
+String gatewayIpStr   = "192.168.1.1";
+String subnetMaskStr  = "255.255.255.0";
+String mdnsHost       = "houseplc";
+bool   mdnsStarted    = false;
 String plcIp          = "192.168.0.2";
 uint16_t plcPort      = 502;
 uint8_t plcUnitId     = 1;
@@ -268,12 +274,17 @@ void loadSettings() {
   prefs.begin("house", true);
   wifiSsid       = prefs.getString("ssid", "");
   wifiPass       = prefs.getString("pass", "");
+  staticIpStr    = prefs.getString("staticip", "192.168.1.201");
+  gatewayIpStr   = prefs.getString("gwip", "192.168.1.1");
+  subnetMaskStr  = prefs.getString("subnet", "255.255.255.0");
+  mdnsHost       = prefs.getString("mdnshost", "houseplc");
+  if (mdnsHost.length() == 0) mdnsHost = "houseplc";
   plcIp          = prefs.getString("plcip", "192.168.0.2");
   plcPort        = prefs.getUShort("plcport", 502);
   plcUnitId      = prefs.getUChar("plcunit", 1);
   plcSyncEnabled = prefs.getBool("plcsync", true);
-  soilDryRaw     = prefs.getUShort("soildry", 3200);
-  soilWetRaw     = prefs.getUShort("soilwet", 1300);
+  soilDryRaw     = prefs.getUShort("soildry", 2550);
+  soilWetRaw     = prefs.getUShort("soilwet", 850);
   mqttHost       = prefs.getString("mqtthost", "");
   mqttPort       = prefs.getUShort("mqttport", 1883);
   mqttTopic      = prefs.getString("mqtttop", "plc_house/telemetry");
@@ -286,6 +297,10 @@ void saveSettings() {
   prefs.begin("house", false);
   prefs.putString("ssid", wifiSsid);
   prefs.putString("pass", wifiPass);
+  prefs.putString("staticip", staticIpStr);
+  prefs.putString("gwip", gatewayIpStr);
+  prefs.putString("subnet", subnetMaskStr);
+  prefs.putString("mdnshost", mdnsHost);
   prefs.putString("plcip", plcIp);
   prefs.putUShort("plcport", plcPort);
   prefs.putUChar("plcunit", plcUnitId);
@@ -300,11 +315,44 @@ void saveSettings() {
   prefs.end();
 }
 
+void applyStaticIpConfig() {
+  IPAddress ip, gw, sn;
+  if (staticIpStr.length() > 0 && ip.fromString(staticIpStr) &&
+      gw.fromString(gatewayIpStr) && sn.fromString(subnetMaskStr)) {
+    WiFi.config(ip, gw, sn, gw, IPAddress(8, 8, 8, 8));
+  } else {
+    WiFi.config(INADDR_NONE, INADDR_NONE, INADDR_NONE);
+  }
+}
+
+void ensureMdnsStarted() {
+  if (WiFi.status() != WL_CONNECTED) {
+    if (mdnsStarted) {
+      MDNS.end();
+      mdnsStarted = false;
+    }
+    return;
+  }
+  if (!mdnsStarted && mdnsHost.length() > 0) {
+    if (MDNS.begin(mdnsHost.c_str())) {
+      MDNS.addService("http", "tcp", 80);
+      mdnsStarted = true;
+      Serial.print(F("MDNS_OK:http://"));
+      Serial.print(mdnsHost);
+      Serial.println(F(".local"));
+    }
+  }
+}
+
 void startWifiConnection() {
+  MDNS.end();
+  mdnsStarted = false;
   WiFi.mode(WIFI_AP_STA);
+  WiFi.setHostname(mdnsHost.c_str());
   WiFi.setTxPower(WIFI_POWER_15dBm); // Giam dinh dong RF tranh sut ap USB
   WiFi.softAP(AP_SSID, AP_PASS);
   if (wifiSsid.length() > 0) {
+    applyStaticIpConfig();
     WiFi.begin(wifiSsid.c_str(), wifiPass.c_str());
     Serial.print(F("WIFI_CONNECTING:"));
     Serial.println(wifiSsid);
@@ -523,6 +571,10 @@ String buildTelemetryJson() {
   json += "\"sta_ip\":\"" + WiFi.localIP().toString() + "\",";
   json += "\"ap_ip\":\"" + WiFi.softAPIP().toString() + "\",";
   json += "\"ssid\":\"" + wifiSsid + "\",";
+  json += "\"static_ip\":\"" + staticIpStr + "\",";
+  json += "\"gw_ip\":\"" + gatewayIpStr + "\",";
+  json += "\"subnet\":\"" + subnetMaskStr + "\",";
+  json += "\"mdns_host\":\"" + mdnsHost + "\",";
   json += "\"plc_ip\":\"" + plcIp + "\",";
   json += "\"plc_port\":" + String(plcPort) + ",";
   json += "\"plc_ok\":" + String(plcConnected ? "true" : "false") + ",";
@@ -710,6 +762,22 @@ void handleCommand(String cmd) {
       startWifiConnection();
       Serial.print(F("WIFI_SAVED:")); Serial.println(wifiSsid);
     }
+  } else if (cmd.startsWith("SET_NET:")) {
+    // SET_NET:<staticIp>,<gateway>,<subnet>,<mdnsHost>
+    String rest = cmd.substring(8);
+    int c1 = rest.indexOf(',');
+    int c2 = (c1 >= 0) ? rest.indexOf(',', c1 + 1) : -1;
+    int c3 = (c2 >= 0) ? rest.indexOf(',', c2 + 1) : -1;
+    if (c1 >= 0 && c2 > c1) {
+      staticIpStr = rest.substring(0, c1);
+      gatewayIpStr = rest.substring(c1 + 1, c2);
+      subnetMaskStr = (c3 > c2) ? rest.substring(c2 + 1, c3) : rest.substring(c2 + 1);
+      if (c3 > c2 && rest.substring(c3 + 1).length() > 0) mdnsHost = rest.substring(c3 + 1);
+      saveSettings();
+      startWifiConnection();
+      Serial.print(F("NET_SAVED:")); Serial.print(staticIpStr);
+      Serial.print('|'); Serial.print(mdnsHost); Serial.println(F(".local"));
+    }
   } else if (cmd.startsWith("SET_PLC:")) {
     String rest = cmd.substring(8);
     int c1 = rest.indexOf(',');
@@ -788,8 +856,7 @@ const char WEB_HTML[] PROGMEM = R"rawliteral(
       <span class="pill" id="p_mode">Che do: -</span>
       <span class="pill" id="p_fan">Quat (Q0.0): -</span>
       <span class="pill" id="p_pump">Bom (Q0.1): -</span>
-      <span class="pill" id="p_mist">Phun suong (Q0.2): -</span>
-      <span class="pill" id="p_light">Den (Q0.3): -</span>
+      <span class="pill" id="p_light">Den LED (Q0.3): -</span>
       <span class="pill" id="p_float">Phao CTP5 (I0.0): -</span>
       <span class="pill" id="p_alm">Canh bao: -</span>
     </div>
@@ -819,6 +886,9 @@ const char WEB_HTML[] PROGMEM = R"rawliteral(
       <div class="grid">
         <div><label>Wi-Fi SSID (cung Router voi PLC)</label><input id="ssid" placeholder="Ten Wi-Fi"></div>
         <div><label>Wi-Fi Password</label><input id="pass" type="password" placeholder="De trong neu giu cu"></div>
+        <div><label>IP tinh ESP32 (de trong = DHCP)</label><input id="staticip" placeholder="192.168.1.201"></div>
+        <div><label>Gateway / Subnet</label><input id="gwip" placeholder="192.168.1.1"></div>
+        <div><label>Ten mien mDNS (.local)</label><input id="mdnshost" placeholder="houseplc"></div>
         <div><label>IP PLC S7-1200</label><input id="plcip" value="192.168.0.2"></div>
         <div><label>Port Modbus TCP</label><input id="plcport" type="number" value="502"></div>
         <div><label>MQTT Broker (tuy chon)</label><input id="mqtthost" placeholder="vd: broker.hivemq.com"></div>
@@ -876,7 +946,7 @@ async function refresh(){
     d2.textContent=d.t2.toFixed(1)+' C / '+d.h2.toFixed(1)+' %'; d2s.textContent=d.dht2_ok?'GPIO18 OK':'LOI/CHUA CAM';
     lx.textContent=d.lux+' lx'; lxs.textContent=d.bh_ok?'I2C 21/22 OK':'LOI/CHUA CAM';
     sl.textContent=d.soil_pct+' %'; sls.textContent='ADC='+d.soil_raw+' (Dry:'+d.dry+' Wet:'+d.wet+')';
-    wf.textContent=d.wifi_ok?d.sta_ip:'Chua ket noi'; wfs.textContent='AP: '+d.ap_ip;
+    wf.textContent=d.wifi_ok?d.sta_ip:'Chua ket noi'; wfs.textContent='http://'+(d.mdns_host||'houseplc')+'.local | AP: '+d.ap_ip;
     pl.textContent=d.plc_ok?'ONLINE':'OFFLINE'; pls.textContent=d.plc_ip+':'+d.plc_port;
     ev_tset.textContent=d.tset.toFixed(1)+' C';
     ev_diff.textContent=(d.tdiff>=0?'+':'')+d.tdiff.toFixed(1)+' C';
@@ -886,8 +956,7 @@ async function refresh(){
     setPill(p_mode, (o&32?'AUTO':'MANUAL')+(o&128?' [LICH TUOI]':''), (o&32)?'on':'');
     setPill(p_fan,'Quat (Q0.0): '+(o&1?'BAT':'TAT'),(o&1)?'on':'');
     setPill(p_pump,'Bom (Q0.1): '+(o&2?'BAT':'TAT'),(o&2)?'on':'');
-    setPill(p_mist,'Phun suong (Q0.2): '+(o&4?'BAT':'TAT'),(o&4)?'on':'');
-    setPill(p_light,'Den (Q0.3): '+(o&8?'BAT':'TAT'),(o&8)?'on':'');
+    setPill(p_light,'Den LED (Q0.3): '+(o&8?'BAT':'TAT'),(o&8)?'on':'');
     setPill(p_float,'Phao CTP5 (I0.0): '+(o&16?'DU NUOC':'CAN NUOC'),(o&16)?'on':'warn');
     setPill(p_alm,'Canh bao: '+alarmText(a),a?'warn':'on');
   }catch(e){}
@@ -899,7 +968,8 @@ async function cal(c){ const r=await fetch('/api/cmd?c='+c,{method:'POST'}); msg
 async function saveCfg(e){
   e.preventDefault();
   const body=new URLSearchParams({
-    ssid:ssid.value, pass:pass.value, plcip:plcip.value, plcport:plcport.value,
+    ssid:ssid.value, pass:pass.value, staticip:staticip.value, gwip:gwip.value, mdnshost:mdnshost.value,
+    plcip:plcip.value, plcport:plcport.value,
     mqtthost:mqtthost.value, mqtttop:mqtttop.value, tgtok:tgtok.value, tgchat:tgchat.value
   });
   const r=await fetch('/api/config',{method:'POST',body});
@@ -908,7 +978,8 @@ async function saveCfg(e){
 }
 (async()=>{
   const r=await fetch('/api/status'); const d=await r.json();
-  ssid.value=d.ssid||''; plcip.value=d.plc_ip||'192.168.0.2'; plcport.value=d.plc_port||502;
+  ssid.value=d.ssid||''; staticip.value=d.static_ip||''; gwip.value=d.gw_ip||'192.168.1.1'; mdnshost.value=d.mdns_host||'houseplc';
+  plcip.value=d.plc_ip||'192.168.0.2'; plcport.value=d.plc_port||502;
   mqtthost.value=d.mqtthost||''; mqtttop.value=d.mqtttop||'plc_house/telemetry'; tgchat.value=d.tgchat||'';
 })();
 refresh(); loadHist();
@@ -945,7 +1016,7 @@ void setupWebServer() {
   });
 
   webServer.on("/api/history.csv", HTTP_GET, []() {
-    String csv = "Time_s,T1_C,H1_Pct,T2_C,H2_Pct,Lux,Soil_Pct,Fan,Pump,Mist,Light,FloatOk,Auto,PI_Pct,InBand_Pct,AlarmsHex\r\n";
+    String csv = "Time_s,T1_C,H1_Pct,T2_C,H2_Pct,Lux,Soil_Pct,Fan,Pump,Light,FloatOk,Auto,PI_Pct,InBand_Pct,AlarmsHex\r\n";
     int start = (histCount == HIST_CAP) ? histHead : 0;
     for (int i = 0; i < histCount; i++) {
       int idx = (start + i) % HIST_CAP;
@@ -959,7 +1030,6 @@ void setupWebServer() {
           + String(s.soil) + ","
           + String((s.outReg & 1) ? 1 : 0) + ","
           + String((s.outReg & 2) ? 1 : 0) + ","
-          + String((s.outReg & 4) ? 1 : 0) + ","
           + String((s.outReg & 8) ? 1 : 0) + ","
           + String((s.outReg & 16) ? 1 : 0) + ","
           + String((s.outReg & 32) ? 1 : 0) + ","
@@ -983,6 +1053,14 @@ void setupWebServer() {
   webServer.on("/api/config", HTTP_POST, []() {
     if (webServer.hasArg("ssid")) wifiSsid = webServer.arg("ssid");
     if (webServer.hasArg("pass") && webServer.arg("pass").length() > 0) wifiPass = webServer.arg("pass");
+    if (webServer.hasArg("staticip")) { staticIpStr = webServer.arg("staticip"); staticIpStr.trim(); }
+    if (webServer.hasArg("gwip") && webServer.arg("gwip").length() > 0) { gatewayIpStr = webServer.arg("gwip"); gatewayIpStr.trim(); }
+    if (webServer.hasArg("subnet") && webServer.arg("subnet").length() > 0) { subnetMaskStr = webServer.arg("subnet"); subnetMaskStr.trim(); }
+    if (webServer.hasArg("mdnshost") && webServer.arg("mdnshost").length() > 0) {
+      mdnsHost = webServer.arg("mdnshost");
+      mdnsHost.trim();
+      mdnsHost.replace(".local", "");
+    }
     if (webServer.hasArg("plcip") && webServer.arg("plcip").length() > 0) plcIp = webServer.arg("plcip");
     if (webServer.hasArg("plcport")) plcPort = (uint16_t)constrain(webServer.arg("plcport").toInt(), 1, 65535);
     if (webServer.hasArg("mqtthost")) mqttHost = webServer.arg("mqtthost");
@@ -1037,8 +1115,10 @@ void loop() {
 
   if (wifiSsid.length() > 0 && WiFi.status() != WL_CONNECTED && (now - lastWifiTryMs >= WIFI_RETRY_INTERVAL_MS)) {
     lastWifiTryMs = now;
+    applyStaticIpConfig();
     WiFi.begin(wifiSsid.c_str(), wifiPass.c_str());
   }
+  ensureMdnsStarted();
 
   if (now - lastSensorMs >= SENSOR_INTERVAL_MS) {
     lastSensorMs = now;

@@ -1,5 +1,5 @@
 (*
- * TIA Portal V16 - SCL Source Tong Hop:
+ * TIA Portal V17 - SCL Source Tong Hop:
  *   1) DB_Modbus_House (da bo Optimized block access, HR : Array[0..19] of Word)
  *   2) DB_MB_Conn (da dien san Cfg : TCON_IP_v4, LocalPort = 502)
  *   3) DB_HMI_House (cac bien cai dat nguong, PI, lich tuoi cho HMI)
@@ -7,12 +7,12 @@
  *
  * PLC: Siemens S7-1200 CPU 1214C DC/DC/DC (6ES7 214-1AG40-0XB0, V4.3.1, IP 192.168.0.2)
  *
- * Cach dung trong TIA Portal V16:
+ * Cach dung trong TIA Portal V17:
  *   1. Import file nay qua External source files -> Chuot phai -> Generate blocks from source.
  *      (TIA se tu dong sinh ra ca 4 khoi: DB_Modbus_House, DB_MB_Conn, DB_HMI_House, FB_Greenhouse_Control!)
  *   2. Trong Main [OB1], chi can keo 2 khoi:
  *      - MB_SERVER (Port 502): DISCONNECT:=FALSE, MB_HOLD_REG:="DB_Modbus_House".HR, CONNECT:="DB_MB_Conn".Cfg
- *      - FB_Greenhouse_Control: noi I0.0, I0.1, Q0.0..Q0.3, "DB_Modbus_House".HR va "DB_HMI_House".*
+ *      - FB_Greenhouse_Control: noi I0.0, I0.1, Q0.0, Q0.1, Q0.3, "DB_Modbus_House".HR va "DB_HMI_House".*
  *)
 
 DATA_BLOCK "DB_Modbus_House"
@@ -51,7 +51,6 @@ VERSION : 0.1
       AutoMode : Bool := TRUE;
       ManFan : Bool := FALSE;
       ManPump : Bool := FALSE;
-      ManMist : Bool := FALSE;
       ManLight : Bool := FALSE;
       AlarmReset : Bool := FALSE;
       EvalReset : Bool := FALSE;
@@ -61,8 +60,6 @@ VERSION : 0.1
       AlarmTempMin : Real := 15.0;
       SetSoilLow : Int := 40;
       SetSoilHigh : Int := 65;
-      SetHumLow : Real := 60.0;
-      SetHumHigh : Real := 75.0;
       SetLuxLow : Int := 500;
       SetLuxHigh : Int := 1200;
       PidEnable : Bool := FALSE;
@@ -92,7 +89,6 @@ VERSION : 0.2
       i_AutoMode        : Bool;          // I0.1 hoac Tag HMI - (1 = Auto, 0 = Manual HMI)
       i_ManFan          : Bool;          // HMI Manual: Bat Quat
       i_ManPump         : Bool;          // HMI Manual: Bat Bom
-      i_ManMist         : Bool;          // HMI Manual: Bat Phun suong
       i_ManLight        : Bool;          // HMI Manual: Bat Den
       i_AlarmReset      : Bool;          // Nut Reset canh bao (Timeout bom)
       i_EvalReset       : Bool;          // Nut Reset bo dem danh gia thong so dat
@@ -104,10 +100,8 @@ VERSION : 0.2
       i_AlarmTempMin    : Real := 15.0;  // Nguong canh bao qua lanh (C)
       i_SetSoilLow      : Int  := 40;    // Nguong bat Bom tuoi (% am dat)
       i_SetSoilHigh     : Int  := 65;    // Nguong tat Bom tuoi (% am dat)
-      i_SetHumLow       : Real := 60.0;  // Nguong bat Phun suong (% RH)
-      i_SetHumHigh      : Real := 75.0;  // Nguong tat Phun suong (% RH)
-      i_SetLuxLow       : Int  := 500;   // Nguong bat Den trong cay (lx)
-      i_SetLuxHigh      : Int  := 1200;  // Nguong tat Den (lx)
+      i_SetLuxLow       : Int  := 500;   // Nguong bat Den LED (lx)
+      i_SetLuxHigh      : Int  := 1200;  // Nguong tat Den LED (lx)
 
       // Dieu khien PI nhiet do (Time-Proportional PWM chu ky 10s cho Relay)
       i_PidEnable       : Bool := FALSE; // TRUE = Dung PI 10s PWM; FALSE = ON/OFF Hysteresis
@@ -128,10 +122,9 @@ VERSION : 0.2
    END_VAR
 
    VAR_OUTPUT
-      q_Fan             : Bool;          // Q0.0 - Relay 1 -> Quat 12V
-      q_Pump            : Bool;          // Q0.1 - Relay 2 -> Bom RS385 (khoa boi phao I0.0)
-      q_Mist            : Bool;          // Q0.2 - Relay 3 -> Phun suong
-      q_Light           : Bool;          // Q0.3 - Relay 4 -> Den trong cay
+      q_Fan             : Bool;          // Q0.0 - Relay K1 -> Quat 12V
+      q_Pump            : Bool;          // Q0.1 - Relay K2 -> Bom RS385 (khoa boi phao I0.0)
+      q_Light           : Bool;          // Q0.3 - Relay K3/K4 -> Den LED trong cay
       q_Temp1_C         : Real;          // Nhiet do trong nha kinh (C)
       q_Hum1_Pct        : Real;          // Do am khong khi trong nha kinh (%)
       q_Temp2_C         : Real;          // Nhiet do ngoai / vung 2 (C)
@@ -173,7 +166,6 @@ VERSION : 0.2
 
       s_FanLatch        : Bool;
       s_PumpLatch       : Bool;
-      s_MistLatch       : Bool;
       s_LightLatch      : Bool;
       s_SchedActive     : Bool;
       s_PrevSched1Hit   : Bool;
@@ -328,18 +320,7 @@ BEGIN
          #s_PumpLatch := FALSE;
       END_IF;
 
-      // Phun suong (Q0.2): Theo do am khong khi #1
-      IF #s_Dht1Ok THEN
-         IF #q_Hum1_Pct <= #i_SetHumLow THEN
-            #s_MistLatch := TRUE;
-         ELSIF #q_Hum1_Pct >= #i_SetHumHigh THEN
-            #s_MistLatch := FALSE;
-         END_IF;
-      ELSE
-         #s_MistLatch := FALSE;
-      END_IF;
-
-      // Den trong cay (Q0.3): Theo anh sang BH1750
+      // Den LED (Q0.3): Theo anh sang BH1750
       IF #s_BhOk THEN
          IF #q_Lux <= #i_SetLuxLow THEN
             #s_LightLatch := TRUE;
@@ -352,22 +333,18 @@ BEGIN
 
       #q_Fan   := #s_FanLatch;
       #q_Pump  := (#s_PumpLatch OR #s_SchedActive) AND #i_FloatOk AND (NOT #s_PumpTimeoutLock);
-      #q_Mist  := #s_MistLatch AND #i_FloatOk;
       #q_Light := #s_LightLatch;
    ELSIF NOT #i_AutoMode THEN
       #s_FanLatch   := FALSE;
       #s_PumpLatch  := FALSE;
-      #s_MistLatch  := FALSE;
       #s_LightLatch := FALSE;
 
       #q_Fan   := #i_ManFan;
       #q_Pump  := #i_ManPump AND #i_FloatOk;
-      #q_Mist  := #i_ManMist AND #i_FloatOk;
       #q_Light := #i_ManLight;
    ELSE
       #q_Fan   := FALSE;
       #q_Pump  := FALSE;
-      #q_Mist  := FALSE;
       #q_Light := FALSE;
    END_IF;
 
@@ -413,7 +390,6 @@ BEGIN
    #s_OutWord := 16#0000;
    IF #q_Fan          THEN #s_OutWord := #s_OutWord OR 16#0001; END_IF;
    IF #q_Pump         THEN #s_OutWord := #s_OutWord OR 16#0002; END_IF;
-   IF #q_Mist         THEN #s_OutWord := #s_OutWord OR 16#0004; END_IF;
    IF #q_Light        THEN #s_OutWord := #s_OutWord OR 16#0008; END_IF;
    IF #i_FloatOk      THEN #s_OutWord := #s_OutWord OR 16#0010; END_IF;
    IF #i_AutoMode     THEN #s_OutWord := #s_OutWord OR 16#0020; END_IF;

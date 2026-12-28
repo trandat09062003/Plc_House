@@ -4,7 +4,7 @@
 
 ---
 
-## 1. Thông số PLC thực tế của bạn (TIA Portal V16)
+## 1. Thông số PLC thực tế của bạn (TIA Portal V17)
 - **PLC:** `CPU 1214C DC/DC/DC`
 - **Article number:** `6ES7 214-1AG40-0XB0`
 - **Firmware:** `V4.3.1`
@@ -24,18 +24,18 @@
 2. **Ngõ vào số PLC (`1M = 0V`):**
    - **Phao mực nước `CTP5`:** 1 dây $\rightarrow +24\text{V}$, 1 dây $\rightarrow$ **`I0.0`** (đủ nước = `1`, cạn nước = `0` để khóa bơm).
    - **Công tắc `Auto / Manual`:** 1 dây $\rightarrow +24\text{V}$, 1 dây $\rightarrow$ **`I0.1`** (hoặc gán Tag HMI `DB_HMI_House.AutoMode`).
-3. **Ngõ ra số PLC qua Module 4 Relay đóng tải `12V`:**
-   - **Lưu ý cực kỳ quan trọng với module 4 relay màu đỏ trên DIN rail của bạn:** Kiểm tra chữ in trên lưng 4 cục relay màu xanh dương (`05VDC`, `12VDC` hay `24VDC`). Nếu là loại `05VDC`/`12VDC`, **KHÔNG cấp thẳng +24V** từ PLC vào chân `VCC/IN` của mạch đỏ (sẽ cháy opto/relay) — phải cấp đúng `5V/12V` cho mạch relay và dùng tầng đệm trở/opto hoặc đổi sang 4 relay `24VDC`.
-   - Khi đóng tải `12V`: chân `COM` của 4 relay nối `+12V` (`LM2596HVS`), chân `NO` nối cực `(+)` tải, cực `(-)` tải về `0V`.
-   - `Q0.0`: **Quạt `12V`** (+ Diode `1N5819`) | `Q0.1`: **Bơm `RS385`** *(bắt buộc hàn Diode `1N5819/1N4007` ngược cực + tụ gốm `100nF` sát motor)* | `Q0.2`: **Phun sương** | `Q0.3`: **Đèn trồng cây**.
+3. **Ngõ ra số PLC qua Module Relay đóng tải `12V` (3 kênh: Quạt, Bơm, Đèn LED — không dùng phun sương):**
+   - **Lưu ý cực kỳ quan trọng với module relay màu đỏ trên DIN rail của bạn:** Kiểm tra chữ in trên lưng cục relay màu xanh dương (`05VDC`, `12VDC` hay `24VDC`). Nếu là loại `05VDC`/`12VDC`, **KHÔNG cấp thẳng +24V** từ PLC vào chân `VCC/IN` của mạch đỏ (sẽ cháy opto/relay) — phải cấp đúng `5V/12V` cho mạch relay và dùng tầng đệm trở/opto hoặc đổi sang relay `24VDC`.
+   - Khi đóng tải `12V`: chân `COM` của các relay nối `+12V` (`LM2596HVS`), chân `NO` nối cực `(+)` tải, cực `(-)` tải về `0V`.
+   - `Q0.0`: **Quạt `12V`** (+ Diode `1N5819`) | `Q0.1`: **Bơm `RS385`** *(bắt buộc hàn Diode `1N5819/1N4007` ngược cực + tụ gốm `100nF` sát motor)* | `Q0.2`: *(bỏ trống)* | `Q0.3`: **Đèn LED**.
 
-### B. Cảm biến đấu vào ESP32 (`3.3V` Logic)
+### B. Cảm biến đấu vào ESP32 (Bus nguồn `5V`, tín hiệu về ESP32 `≤ 3.3V`)
 | Thiết bị | Chân trên ESP32 | Nguồn nuôi | Ghi chú |
 | :--- | :--- | :--- | :--- |
-| **DHT22 #1 (Trong nhà)** | `GPIO 4` | `3.3V` & `GND` | Đọc nhiệt độ / độ ẩm trong nhà |
-| **DHT22 #2 (Ngoài / Vùng 2)** | `GPIO 18` | `3.3V` & `GND` | Đọc nhiệt độ / độ ẩm vùng 2 |
-| **BH1750FVI (Ánh sáng)** | `SDA=GPIO 21`, `SCL=GPIO 22` | `3.3V` & `GND` | Chân `ADDR` nối `GND` (`0x23`) |
-| **Độ ẩm đất V2.0 / V1.2** | `GPIO 34` (`ADC1`) | **Bắt buộc `3.3V`** & `GND` | Không cấp `5V` để bảo vệ chân ADC |
+| **DHT22 #1 (Trong nhà)** | `GPIO 4` | `5V` & `GND` | Dùng mạch kéo lên `3.3V` hoặc phân áp `10k/20k` ở DATA |
+| **DHT22 #2 (Ngoài / Vùng 2)** | `GPIO 18` | `5V` & `GND` | Nt — đọc nhiệt độ / độ ẩm vùng 2 |
+| **BH1750FVI (Ánh sáng)** | `SDA=GPIO 21`, `SCL=GPIO 22` | `5V` & `GND` | Module GY-302 có ổn áp `3.3V`; `ADDR → GND` (`0x23`) |
+| **Độ ẩm đất V2.0 / V1.2** | `GPIO 34` (`ADC1`) | **`5V` & `GND`** | Đấu `AOUT` qua **cầu phân áp `10kΩ + 10kΩ`** xuống `GPIO 34` để bảo vệ ADC |
 
 ---
 
@@ -58,7 +58,7 @@ Trên giao diện Web ESP32 (`http://<IP_ESP32>`), bạn có thêm:
 
 ---
 
-## 4. Nạp khối `MB_SERVER` & `FB_Greenhouse_Control` trên TIA Portal V16
+## 4. Nạp khối `MB_SERVER` & `FB_Greenhouse_Control` trên TIA Portal V17
 1. Đưa PLC **`CPU 1214C DC/DC/DC` (`6ES7 214-1AG40-0XB0`, `V4.3`, IP `192.168.0.2`)** vào Project (`Online access` $\rightarrow$ `Upload device as new station` hoặc `Devices & networks` $\rightarrow$ `Hardware catalog`).
 2. Import **1 file duy nhất** [plc_s7_1200_house.scl](../plc_s7_1200_house.scl) vào **External source files $\rightarrow$ Chuột phải $\rightarrow$ Generate blocks from source** $\rightarrow$ TIA sẽ **tự động sinh ra cả 4 khối**:
    - **`DB_Modbus_House`** *(đã tự tắt `Optimized block access` và khai báo `HR : Array[0..19] of Word`)*
@@ -67,6 +67,6 @@ Trên giao diện Web ESP32 (`http://<IP_ESP32>`), bạn có thêm:
    - **`FB_Greenhouse_Control`** *(khối logic điều khiển hoàn chỉnh)*
 3. Trong **`Main [OB1]`**:
    - Gọi **`MB_SERVER`**: `DISCONNECT := FALSE`, `MB_HOLD_REG := "DB_Modbus_House".HR`, `CONNECT := "DB_MB_Conn".Cfg`.
-   - Gọi **`FB_Greenhouse_Control`**: nối `i_FloatOk := "I0.0"`, `i_AutoMode := "I0.1"` (hoặc `"DB_HMI_House".AutoMode`), các ngõ ra `q_Fan := "Q0.0"`, `q_Pump := "Q0.1"`, `q_Mist := "Q0.2"`, `q_Light := "Q0.3"`, `io_HR := "DB_Modbus_House".HR`, và các thông số cài đặt từ `"DB_HMI_House"` (hoặc để mặc định).
+   - Gọi **`FB_Greenhouse_Control`**: nối `i_FloatOk := "I0.0"`, `i_AutoMode := "DB_HMI_House".AutoMode`, các ngõ ra `q_Fan := "Q0.0"`, `q_Pump := "Q0.1"`, `q_Light := "Q0.3"`, `io_HR := "DB_Modbus_House".HR`, và các thông số cài đặt từ `"DB_HMI_House"`.
 4. Bấm **Compile $\rightarrow$ Download to device** (`PN/IE` $\rightarrow$ `USB2.0 Ethernet Adapter #2` $\rightarrow$ chọn PLC `192.168.0.2` $\rightarrow$ **Load** $\rightarrow$ tích **Start module** $\rightarrow$ **Finish**).
-5. *(Lưu ý cho Lịch tưới RTC)*: Vào **Online & diagnostics $\rightarrow$ Functions $\rightarrow$ Set time of day** trong TIA Portal V16 để đồng bộ giờ thực của PLC đúng với giờ máy tính.
+5. *(Lưu ý cho Lịch tưới RTC)*: Vào **Online & diagnostics $\rightarrow$ Functions $\rightarrow$ Set time of day** trong TIA Portal V17 để đồng bộ giờ thực của PLC đúng với giờ máy tính.

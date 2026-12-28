@@ -9,13 +9,14 @@ using Siemens.Engineering.Download;
 using Siemens.Engineering.Download.Configurations;
 using Siemens.Engineering.HW;
 using Siemens.Engineering.HW.Features;
+using Siemens.Engineering.Online;
 using Siemens.Engineering.SW;
 using Siemens.Engineering.SW.Blocks;
 
 class Program
 {
-    static readonly string PublicApiDir = @"C:\Program Files\Siemens\Automation\Portal V16\PublicAPI\V16";
-    static readonly string BinDir = @"C:\Program Files\Siemens\Automation\Portal V16\Bin";
+    static readonly string PublicApiDir = @"C:\Program Files\Siemens\Automation\Portal V17\PublicAPI\V17";
+    static readonly string BinDir = @"C:\Program Files\Siemens\Automation\Portal V17\Bin";
     [ThreadStatic]
     static HashSet<string> _resolving;
 
@@ -23,7 +24,7 @@ class Program
     static int Main(string[] args)
     {
         AppDomain.CurrentDomain.AssemblyResolve += OnAssemblyResolve;
-        return Run();
+        return Run(args);
     }
 
     static Assembly OnAssemblyResolve(object sender, ResolveEventArgs args)
@@ -60,12 +61,14 @@ class Program
         if (cfg is StartModules) ((StartModules)cfg).CurrentSelection = StartModulesSelections.StartModule;
     }
 
-    static int Run()
+    static int Run(string[] args)
     {
+        string ifFilter = (args != null && args.Length > 0 && !string.IsNullOrWhiteSpace(args[0])) ? args[0] : "USB2.0";
+        string newIp = (args != null && args.Length > 1 && !string.IsNullOrWhiteSpace(args[1])) ? args[1] : null;
         string baseDir = Environment.CurrentDirectory;
-        if (!File.Exists(Path.Combine(baseDir, @"House_PLC_Ready\House_PLC_Ready.ap16")))
+        if (!File.Exists(Path.Combine(baseDir, @"House_PLC_Ready_V17\House_PLC_Ready_V17.ap17")))
             baseDir = @"C:\Users\Public\Documents\Altium\08052026\PLC_House";
-        string ap16 = Path.Combine(baseDir, @"House_PLC_Ready\House_PLC_Ready.ap16");
+        string ap17 = Path.Combine(baseDir, @"House_PLC_Ready_V17\House_PLC_Ready_V17.ap17");
         string tmpDir = Path.Combine(Path.GetTempPath(), "plc_house_tmp");
         Directory.CreateDirectory(tmpDir);
 
@@ -98,7 +101,6 @@ class Program
             "      i_AutoMode := \"DB_HMI_House\".AutoMode,\r\n" +
             "      i_ManFan := \"DB_HMI_House\".ManFan,\r\n" +
             "      i_ManPump := \"DB_HMI_House\".ManPump,\r\n" +
-            "      i_ManMist := \"DB_HMI_House\".ManMist,\r\n" +
             "      i_ManLight := \"DB_HMI_House\".ManLight,\r\n" +
             "      i_AlarmReset := \"DB_HMI_House\".AlarmReset,\r\n" +
             "      i_EvalReset := \"DB_HMI_House\".EvalReset,\r\n" +
@@ -108,8 +110,6 @@ class Program
             "      i_AlarmTempMin := \"DB_HMI_House\".AlarmTempMin,\r\n" +
             "      i_SetSoilLow := \"DB_HMI_House\".SetSoilLow,\r\n" +
             "      i_SetSoilHigh := \"DB_HMI_House\".SetSoilHigh,\r\n" +
-            "      i_SetHumLow := \"DB_HMI_House\".SetHumLow,\r\n" +
-            "      i_SetHumHigh := \"DB_HMI_House\".SetHumHigh,\r\n" +
             "      i_SetLuxLow := \"DB_HMI_House\".SetLuxLow,\r\n" +
             "      i_SetLuxHigh := \"DB_HMI_House\".SetLuxHigh,\r\n" +
             "      i_PidEnable := \"DB_HMI_House\".PidEnable,\r\n" +
@@ -127,25 +127,45 @@ class Program
             "      i_PumpMaxRunS := \"DB_HMI_House\".PumpMaxRunS,\r\n" +
             "      q_Fan => %Q0.0,\r\n" +
             "      q_Pump => %Q0.1,\r\n" +
-            "      q_Mist => %Q0.2,\r\n" +
             "      q_Light => %Q0.3,\r\n" +
             "      io_HR := \"DB_Modbus_House\".HR\r\n" +
             "   );\r\n" +
             "END_ORGANIZATION_BLOCK\r\n";
 
+        TiaPortal tia = null;
+        bool ownTia = false;
         try
         {
-            Console.WriteLine("[1/4] Mo House_PLC_Ready.ap16...");
+            Console.WriteLine("[1/4] Mo House_PLC_Ready_V17.ap17...");
             Console.Out.Flush();
-            using (var tia = new TiaPortal(TiaPortalMode.WithoutUserInterface))
+            foreach (var proc in TiaPortal.GetProcesses())
             {
-                var project = tia.Projects.Open(new FileInfo(ap16));
+                if (proc.ProjectPath != null && proc.ProjectPath.FullName.Equals(ap17, StringComparison.OrdinalIgnoreCase))
+                {
+                    Console.WriteLine("  -> Attach vao TIA Portal dang mo...");
+                    tia = proc.Attach();
+                    break;
+                }
+            }
+            if (tia == null)
+            {
+                tia = new TiaPortal(TiaPortalMode.WithoutUserInterface);
+                ownTia = true;
+            }
+            {
+                var project = ownTia ? tia.Projects.Open(new FileInfo(ap17)) : tia.Projects[0];
                 var device = project.Devices[0];
 
                 PlcSoftware plcSw = null;
                 DownloadProvider dlProv = null;
                 foreach (DeviceItem item in device.DeviceItems)
                 {
+                    var onl = item.GetService<OnlineProvider>();
+                    if (onl != null && onl.State != OnlineState.Offline)
+                    {
+                        Console.WriteLine("  -> Dang Online, chuyen ve Offline...");
+                        onl.GoOffline();
+                    }
                     var sw = item.GetService<SoftwareContainer>();
                     if (sw != null && sw.Software is PlcSoftware) plcSw = (PlcSoftware)sw.Software;
                     var dp = item.GetService<DownloadProvider>();
@@ -154,6 +174,33 @@ class Program
                     {
                         var dp2 = sub.GetService<DownloadProvider>();
                         if (dp2 != null && dlProv == null) dlProv = dp2;
+                        if (!string.IsNullOrEmpty(newIp))
+                        {
+                            var netIf = sub.GetService<NetworkInterface>();
+                            if (netIf != null && netIf.Nodes.Count > 0)
+                            {
+                                netIf.Nodes[0].SetAttribute("Address", newIp);
+                                Console.WriteLine("  [OK] Da doi IP PLC thanh: " + newIp);
+                            }
+                        }
+                    }
+                }
+
+                // Dong bo lai FB_Greenhouse_Control & DB_HMI_House tu plc_s7_1200_house.scl truoc khi sinh Main
+                string sclSrcPath = Path.Combine(baseDir, "plc_s7_1200_house.scl");
+                if (File.Exists(sclSrcPath))
+                {
+                    try
+                    {
+                        var exScl = plcSw.ExternalSourceGroup.ExternalSources.Find("plc_s7_1200_house.scl");
+                        if (exScl != null) exScl.Delete();
+                        var sclSrc = plcSw.ExternalSourceGroup.ExternalSources.CreateFromFile("plc_s7_1200_house.scl", sclSrcPath);
+                        sclSrc.GenerateBlocksFromSource();
+                        Console.WriteLine("  [OK] Updated blocks from plc_s7_1200_house.scl!");
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine("  [WARN] plc_s7_1200_house.scl: " + ex.Message);
                     }
                 }
 
@@ -170,17 +217,27 @@ class Program
                 }
                 catch (Exception ex)
                 {
-                    Console.WriteLine("  [INFO] Main_full.scl failed: " + ex.Message);
+                    Console.WriteLine("  [ERR] Main_full.scl failed: " + ex.Message);
+                    return 1;
                 }
 
+                var hwComp = device.GetService<ICompilable>();
+                if (hwComp != null)
+                {
+                    var hwRes = hwComp.Compile();
+                    Console.WriteLine("  HW+SW Compile State=" + hwRes.State + " Errors=" + hwRes.ErrorCount);
+                    project.Save();
+                    if (hwRes.ErrorCount > 0) return 1;
+                }
                 var comp = plcSw.GetService<ICompilable>();
                 var res = comp.Compile();
-                Console.WriteLine("  Compile State=" + res.State + " Errors=" + res.ErrorCount);
+                Console.WriteLine("  SW Compile State=" + res.State + " Errors=" + res.ErrorCount);
                 project.Save();
+                if (res.ErrorCount > 0) return 1;
 
                 if (dlProv != null)
                 {
-                    Console.WriteLine("  DownloadProvider found! Listing PN/IE interfaces:");
+                    Console.WriteLine("  DownloadProvider found! Listing PN/IE interfaces (filter='" + ifFilter + "'):");
                     var pnie = dlProv.Configuration.Modes.Find("PN/IE");
                     if (pnie != null)
                     {
@@ -188,7 +245,7 @@ class Program
                         foreach (var pcIf in pnie.PcInterfaces)
                         {
                             Console.WriteLine("   PC_IF: " + pcIf.Name);
-                            if (pcIf.Name.IndexOf("USB2.0", StringComparison.OrdinalIgnoreCase) >= 0)
+                            if (pcIf.Name.IndexOf(ifFilter, StringComparison.OrdinalIgnoreCase) >= 0)
                             {
                                 foreach (var ti in pcIf.TargetInterfaces)
                                 {
@@ -199,12 +256,17 @@ class Program
                         }
                         if (chosenTarget != null && res.ErrorCount == 0)
                         {
-                            Console.WriteLine("[4/4] Dang Download xuong PLC 192.168.0.2...");
+                            Console.WriteLine("[4/4] Dang Download xuong PLC...");
                             Console.Out.Flush();
                             var dlRes = dlProv.Download(chosenTarget, PreDownload, PostDownload, DownloadOptions.Hardware | DownloadOptions.Software);
                             Console.WriteLine("  DOWNLOAD_STATE=" + dlRes.State + " Errors=" + dlRes.ErrorCount);
                             foreach (var msg in dlRes.Messages)
                                 Console.WriteLine("   MSG: " + msg.Message);
+                            if (dlRes.ErrorCount > 0) return 1;
+                        }
+                        else if (chosenTarget == null)
+                        {
+                            Console.WriteLine("  [WARN] Khong tim thay card mang khop '" + ifFilter + "'. Truyen ten card lam tham so, vd: TiaDeploy.exe PLCSIM");
                         }
                     }
                 }
@@ -219,6 +281,10 @@ class Program
         {
             Console.Error.WriteLine("ERROR: " + ex.ToString());
             return 1;
+        }
+        finally
+        {
+            if (ownTia && tia != null) { try { tia.Dispose(); } catch { } }
         }
     }
 }

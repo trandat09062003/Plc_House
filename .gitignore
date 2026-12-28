@@ -6,9 +6,11 @@ _tmp_scl/
 *.bak*
 
 # TIA Portal transient/lock files
-House_PLC_Ready/TMP/
-House_PLC_Ready/Logs/
-House_PLC_Ready/IM/SearchIndex/write.lock
+House_PLC_Ready*/TMP/
+House_PLC_Ready*/tmp/
+House_PLC_Ready*/Logs/
+House_PLC_Ready*/IM/SearchIndex/write.lock
+*.backup/
 *.lock
 
 # Arduino / IDE / OS
@@ -17,3 +19,4 @@ build/
 .vs/
 Thumbs.db
 Desktop.ini
+
