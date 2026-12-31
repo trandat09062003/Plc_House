@@ -45,7 +45,7 @@ END_DATA_BLOCK
 
 
 DATA_BLOCK "DB_HMI_House"
-{ S7_Optimized_Access := 'TRUE' }
+{ S7_Optimized_Access := 'FALSE' }
 VERSION : 0.1
    VAR
       AutoMode : Bool := TRUE;

@@ -96,6 +96,23 @@ class Program
             "      CONNECT := \"DB_MB_Conn\".Cfg,\r\n" +
             "      MB_HOLD_REG := \"DB_Modbus_House\".HR\r\n" +
             "   );\r\n" +
+            "   IF \"DB_Modbus_House\".HR[17] = 16#0000 THEN\r\n" +
+            "      \"DB_HMI_House\".AutoMode := TRUE;\r\n" +
+            "      \"DB_HMI_House\".ManFan := FALSE;\r\n" +
+            "      \"DB_HMI_House\".ManPump := FALSE;\r\n" +
+            "      \"DB_HMI_House\".ManLight := FALSE;\r\n" +
+            "      \"DB_HMI_House\".AlarmReset := FALSE;\r\n" +
+            "      \"DB_Modbus_House\".HR[17] := 16#0001;\r\n" +
+            "   END_IF;\r\n" +
+            "   IF (((\"DB_Modbus_House\".HR[9] AND 16#0F00) <> 16#0000)\r\n" +
+            "      AND ((\"DB_Modbus_House\".HR[9] AND 16#0F00) <> \"DB_Modbus_House\".HR[16])) THEN\r\n" +
+            "      \"DB_HMI_House\".AutoMode := (\"DB_Modbus_House\".HR[9] AND 16#0001) <> 0;\r\n" +
+            "      \"DB_HMI_House\".ManFan := (\"DB_Modbus_House\".HR[9] AND 16#0002) <> 0;\r\n" +
+            "      \"DB_HMI_House\".ManPump := (\"DB_Modbus_House\".HR[9] AND 16#0004) <> 0;\r\n" +
+            "      \"DB_HMI_House\".ManLight := (\"DB_Modbus_House\".HR[9] AND 16#0008) <> 0;\r\n" +
+            "      \"DB_HMI_House\".AlarmReset := (\"DB_Modbus_House\".HR[9] AND 16#0010) <> 0;\r\n" +
+            "      \"DB_Modbus_House\".HR[16] := \"DB_Modbus_House\".HR[9] AND 16#0F00;\r\n" +
+            "   END_IF;\r\n" +
             "   \"FB_Greenhouse_Control_DB\"(\r\n" +
             "      i_FloatOk := %I0.0,\r\n" +
             "      i_AutoMode := \"DB_HMI_House\".AutoMode,\r\n" +

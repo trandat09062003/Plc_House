@@ -4,6 +4,8 @@
 #include <WebServer.h>
 #include <Preferences.h>
 #include <Wire.h>
+#include <time.h>
+#include <sys/time.h>
 #include "soc/soc.h"
 #include "soc/rtc_cntl_reg.h"
 
@@ -85,6 +87,30 @@ uint16_t plcPiPct         = 0;   // HR[12] (0..100%)
 int16_t  plcTempDiff10    = 0;   // HR[13] ((T2 - T1)*10)
 int16_t  plcTargetTemp10  = 280; // HR[14] (Target*10)
 uint16_t plcInBandPct10   = 0;   // HR[15] (%*10)
+
+// Lenh dieu khien tu Web Dashboard -> PLC (HR[9])
+bool     webAutoMode      = true;
+bool     webManFan        = false;
+bool     webManPump       = false;
+bool     webManLight      = false;
+bool     webAlarmRst      = false;
+uint8_t  webCtrlSeq       = 0;   // 0 = chua ra lenh tu Web; 1..15 khi co lenh moi
+
+// Lich tuoi tu dong tren Web Dashboard (luu Flash NVS, dong bo gio UTC+7)
+bool     sched1En         = true;
+uint8_t  sched1Hour       = 6;   // Mac dinh 06:00 sang
+uint8_t  sched1Min        = 0;
+bool     sched2En         = true;
+uint8_t  sched2Hour       = 17;  // Mac dinh 17:00 chieu
+uint8_t  sched2Min        = 0;
+uint16_t schedDurS        = 15;  // Thoi gian tuoi (giay)
+uint8_t  schedSoilMax     = 65;  // Chi tuoi theo lich neu dat < 65%
+bool     webSchedActive   = false;
+unsigned long webSchedStartMs = 0;
+uint16_t webSchedActiveDurS   = 15;
+int      lastSchedKey1    = -1;
+int      lastSchedKey2    = -1;
+bool     ntpStarted       = false;
 
 // ==================== RING BUFFER LICH SU (CSV & DO THI) ====================
 const int HIST_CAP = 360; // 360 mau x 10s = 60 phut du lieu
@@ -290,6 +316,14 @@ void loadSettings() {
   mqttTopic      = prefs.getString("mqtttop", "plc_house/telemetry");
   tgToken        = prefs.getString("tgtok", "");
   tgChatId       = prefs.getString("tgchat", "");
+  sched1En       = prefs.getBool("s1en", true);
+  sched1Hour     = prefs.getUChar("s1h", 6);
+  sched1Min      = prefs.getUChar("s1m", 0);
+  sched2En       = prefs.getBool("s2en", true);
+  sched2Hour     = prefs.getUChar("s2h", 17);
+  sched2Min      = prefs.getUChar("s2m", 0);
+  schedDurS      = prefs.getUShort("sdur", 15);
+  schedSoilMax   = prefs.getUChar("ssoil", 65);
   prefs.end();
 }
 
@@ -312,6 +346,14 @@ void saveSettings() {
   prefs.putString("mqtttop", mqttTopic);
   prefs.putString("tgtok", tgToken);
   prefs.putString("tgchat", tgChatId);
+  prefs.putBool("s1en", sched1En);
+  prefs.putUChar("s1h", sched1Hour);
+  prefs.putUChar("s1m", sched1Min);
+  prefs.putBool("s2en", sched2En);
+  prefs.putUChar("s2h", sched2Hour);
+  prefs.putUChar("s2m", sched2Min);
+  prefs.putUShort("sdur", schedDurS);
+  prefs.putUChar("ssoil", schedSoilMax);
   prefs.end();
 }
 
@@ -325,6 +367,28 @@ void applyStaticIpConfig() {
   }
 }
 
+void initClockTz() {
+  if (!ntpStarted) {
+    configTime(7 * 3600, 0, "pool.ntp.org", "time.google.com", "vn.pool.ntp.org");
+    ntpStarted = true;
+  }
+}
+
+bool getLocalClock(struct tm &tOut) {
+  time_t nowSec = time(nullptr);
+  if (nowSec < 1700000000L) return false;
+  localtime_r(&nowSec, &tOut);
+  return (tOut.tm_year + 1900 >= 2024);
+}
+
+String getClockText() {
+  struct tm t;
+  if (!getLocalClock(t)) return "--:--:--";
+  char buf[16];
+  snprintf(buf, sizeof(buf), "%02d:%02d:%02d", t.tm_hour, t.tm_min, t.tm_sec);
+  return String(buf);
+}
+
 void ensureMdnsStarted() {
   if (WiFi.status() != WL_CONNECTED) {
     if (mdnsStarted) {
@@ -333,6 +397,7 @@ void ensureMdnsStarted() {
     }
     return;
   }
+  initClockTz();
   if (!mdnsStarted && mdnsHost.length() > 0) {
     if (MDNS.begin(mdnsHost.c_str())) {
       MDNS.addService("http", "tcp", 80);
@@ -348,6 +413,7 @@ void startWifiConnection() {
   MDNS.end();
   mdnsStarted = false;
   WiFi.mode(WIFI_AP_STA);
+  WiFi.setSleep(false);
   WiFi.setHostname(mdnsHost.c_str());
   WiFi.setTxPower(WIFI_POWER_15dBm); // Giam dinh dong RF tranh sut ap USB
   WiFi.softAP(AP_SSID, AP_PASS);
@@ -373,7 +439,7 @@ bool ensurePlcConnected() {
   IPAddress ip;
   if (!ip.fromString(plcIp)) return false;
 
-  if (plcClient.connect(ip, plcPort, 250)) {
+  if (plcClient.connect(ip, plcPort, 120)) {
     plcClient.setTimeout(150);
     plcConnected = true;
     Serial.print(F("PLC_CONNECTED:"));
@@ -509,7 +575,7 @@ void syncWithPlc() {
   if (sensors.bh1750Ok) sensorBits |= (1 << 2);
   if (sensors.soilOk)   sensorBits |= (1 << 3);
 
-  uint16_t txRegs[9];
+  uint16_t txRegs[10];
   txRegs[0] = (uint16_t)((int16_t)roundf(sensors.temp1 * 10.0f));
   txRegs[1] = (uint16_t)roundf(sensors.hum1 * 10.0f);
   txRegs[2] = (uint16_t)((int16_t)roundf(sensors.temp2 * 10.0f));
@@ -520,7 +586,16 @@ void syncWithPlc() {
   txRegs[7] = sensorBits;
   txRegs[8] = hbCounter;
 
-  if (!modbusWriteMultipleRegisters(0, txRegs, 9)) return;
+  uint16_t ctrlReg = ((uint16_t)(webCtrlSeq & 0x0F) << 8);
+  if (webAutoMode) ctrlReg |= 0x0001;
+  if (webManFan)   ctrlReg |= 0x0002;
+  if (webManPump)  ctrlReg |= 0x0004;
+  if (webManLight) ctrlReg |= 0x0008;
+  if (webAlarmRst) ctrlReg |= 0x0010;
+  txRegs[9] = ctrlReg;
+
+  if (!modbusWriteMultipleRegisters(0, txRegs, 10)) return;
+  webAlarmRst = false;
 
   uint16_t rxRegs[6] = {0, 0, 0, 0, 280, 0};
   if (modbusReadHoldingRegisters(10, 6, rxRegs)) {
@@ -588,9 +663,84 @@ String buildTelemetryJson() {
   json += "\"mqttport\":" + String(mqttPort) + ",";
   json += "\"mqtttop\":\"" + mqttTopic + "\",";
   json += "\"tg_set\":" + String(tgToken.length() > 0 && tgChatId.length() > 0 ? "true" : "false") + ",";
-  json += "\"tgchat\":\"" + tgChatId + "\"";
+  json += "\"tgchat\":\"" + tgChatId + "\",";
+  struct tm tClk;
+  bool timeOk = getLocalClock(tClk);
+  uint16_t remS = 0;
+  if (webSchedActive) {
+    unsigned long el = (millis() - webSchedStartMs) / 1000UL;
+    remS = (el < webSchedActiveDurS) ? (uint16_t)(webSchedActiveDurS - el) : 0;
+  }
+  json += "\"time_ok\":" + String(timeOk ? "true" : "false") + ",";
+  json += "\"clock\":\"" + getClockText() + "\",";
+  json += "\"s1en\":" + String(sched1En ? "true" : "false") + ",";
+  json += "\"s1h\":" + String(sched1Hour) + ",";
+  json += "\"s1m\":" + String(sched1Min) + ",";
+  json += "\"s2en\":" + String(sched2En ? "true" : "false") + ",";
+  json += "\"s2h\":" + String(sched2Hour) + ",";
+  json += "\"s2m\":" + String(sched2Min) + ",";
+  json += "\"sdur\":" + String(schedDurS) + ",";
+  json += "\"ssoil\":" + String(schedSoilMax) + ",";
+  json += "\"sact\":" + String(webSchedActive ? "true" : "false") + ",";
+  json += "\"srem\":" + String(remS);
   json += "}";
   return json;
+}
+
+void startWebWatering(bool ignoreSoilLimit) {
+  if (!plcConnected) return;
+  if (!ignoreSoilLimit && sensors.soilPct >= schedSoilMax) return;
+  webAutoMode = false;
+  webManFan   = (plcOutputsReg & 1) != 0;
+  webManPump  = true;
+  webManLight = (plcOutputsReg & 8) != 0;
+  webSchedActive = true;
+  webSchedStartMs = millis();
+  webSchedActiveDurS = max<uint16_t>(schedDurS, 1);
+  webCtrlSeq = (webCtrlSeq >= 15) ? 1 : (uint8_t)(webCtrlSeq + 1);
+  lastPlcPollMs = 0;
+  syncWithPlc();
+}
+
+void stopWebWatering(bool backToAuto) {
+  webSchedActive = false;
+  if (backToAuto) {
+    webAutoMode = true;
+    webManFan   = false;
+    webManPump  = false;
+    webManLight = false;
+    webCtrlSeq = (webCtrlSeq >= 15) ? 1 : (uint8_t)(webCtrlSeq + 1);
+    lastPlcPollMs = 0;
+    syncWithPlc();
+  }
+}
+
+void processWebSchedule() {
+  if (webSchedActive) {
+    if ((millis() - webSchedStartMs) >= (unsigned long)webSchedActiveDurS * 1000UL) {
+      stopWebWatering(true);
+    }
+    return;
+  }
+  struct tm t;
+  if (!getLocalClock(t)) return;
+  int key = t.tm_yday * 1440 + t.tm_hour * 60 + t.tm_min;
+  bool plcAuto = (plcOutputsReg & 32) != 0;
+  bool floatOk = (plcOutputsReg & 16) != 0;
+  if (sched1En && t.tm_hour == sched1Hour && t.tm_min == sched1Min && key != lastSchedKey1) {
+    lastSchedKey1 = key;
+    if (plcConnected && plcAuto && floatOk && sensors.soilPct < schedSoilMax) {
+      startWebWatering(false);
+      return;
+    }
+  }
+  if (sched2En && t.tm_hour == sched2Hour && t.tm_min == sched2Min && key != lastSchedKey2) {
+    lastSchedKey2 = key;
+    if (plcConnected && plcAuto && floatOk && sensors.soilPct < schedSoilMax) {
+      startWebWatering(false);
+      return;
+    }
+  }
 }
 
 // ==================== IoT MQTT 3.1.1 (KHONG CAN THU VIEN) ====================
@@ -832,6 +982,13 @@ const char WEB_HTML[] PROGMEM = R"rawliteral(
   .btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
   button,a.btn{padding:8px 13px;border:0;border-radius:8px;font-weight:700;cursor:pointer;background:#38bdf8;color:#0f172a;text-decoration:none;font-size:0.86rem;display:inline-block}
   button.sec,a.sec{background:#334155;color:#f8fafc}
+  button.ctrl{background:#1e293b;color:#cbd5e1;border:1px solid #475569}
+  button.ctrl.active{background:#22c55e;color:#052e16;border-color:#4ade80}
+  button.ctrl.warnbtn{background:#ef4444;color:#fff;border-color:#f87171}
+  .ctrlbox{margin-top:12px;padding:12px;background:#0f172a;border:1px solid #334155;border-radius:10px}
+  .row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:6px 0}
+  .row input[type=number]{width:68px;margin:0;padding:6px 8px}
+  .row input[type=checkbox]{width:18px;height:18px;margin:0}
   input{width:100%;padding:8px 10px;border-radius:8px;border:1px solid #475569;background:#0f172a;color:#f8fafc;box-sizing:border-box;margin:4px 0 10px}
   label{font-size:0.83rem;color:#cbd5e1}
   .pill{display:inline-block;padding:4px 10px;border-radius:999px;font-size:0.79rem;font-weight:600;margin:4px 4px 0 0;background:#0f172a;border:1px solid #334155}
@@ -859,6 +1016,42 @@ const char WEB_HTML[] PROGMEM = R"rawliteral(
       <span class="pill" id="p_light">Den LED (Q0.3): -</span>
       <span class="pill" id="p_float">Phao CTP5 (I0.0): -</span>
       <span class="pill" id="p_alm">Canh bao: -</span>
+    </div>
+    <div class="ctrlbox">
+      <div class="lbl" style="margin-bottom:6px">Dieu khien Tai 12V / Relay 24V (qua PLC S7-1200)</div>
+      <div class="btns" style="margin-top:0">
+        <button class="ctrl" id="btn_auto" onclick="ctrl('mode','auto')">Che do: AUTO</button>
+        <button class="ctrl" id="btn_man" onclick="ctrl('mode','manual')">Che do: MANUAL</button>
+        <button class="ctrl" id="btn_fan" onclick="ctrl('dev','fan')">Quat 12V (Q0.0): -</button>
+        <button class="ctrl" id="btn_pump" onclick="ctrl('dev','pump')">Bom 12V (Q0.1): -</button>
+        <button class="ctrl" id="btn_light" onclick="ctrl('dev','light')">Den LED 12V (Q0.3): -</button>
+        <button class="sec" onclick="ctrl('dev','alloff')">Tat het (Manual)</button>
+        <button class="sec" onclick="ctrl('dev','rst')">Reset Canh bao</button>
+      </div>
+      <div class="sub" id="ctrl_note" style="margin-top:6px">Bam Quat / Bom / Den se tu chuyen sang MANUAL de bat/tat tay ngay. Rieng Bom chi chay khi Phao DU NUOC (I0.0=1).</div>
+    </div>
+    <div class="ctrlbox">
+      <div class="row" style="justify-content:space-between;margin-top:0">
+        <div class="lbl">Hen gio Tuoi Tu Dong (Dong ho UTC+7: <strong id="clk" style="color:#38bdf8">--:--:--</strong>)</div>
+        <span class="pill" id="p_sched" style="margin:0">Cho lich...</span>
+      </div>
+      <div class="row">
+        <label><input type="checkbox" id="s1en" checked> Lich 1 (Sang):</label>
+        <input type="number" id="s1h" min="0" max="23" value="6"><span>:</span><input type="number" id="s1m" min="0" max="59" value="0">
+        <label style="margin-left:10px"><input type="checkbox" id="s2en" checked> Lich 2 (Chieu):</label>
+        <input type="number" id="s2h" min="0" max="23" value="17"><span>:</span><input type="number" id="s2m" min="0" max="59" value="0">
+      </div>
+      <div class="row">
+        <label>Thoi gian tuoi (giay):</label><input type="number" id="sdur" min="3" max="120" value="15">
+        <label style="margin-left:10px">Bo qua neu dat &gt;= (%):</label><input type="number" id="ssoil" min="10" max="100" value="65">
+      </div>
+      <div class="btns" style="margin-top:6px">
+        <button onclick="saveSched(0)">Luu Lich Tuoi</button>
+        <button class="sec" onclick="saveSched(1)">Tuoi thu ngay theo lich</button>
+        <button class="sec" onclick="stopSched()">Dung tuoi / Ve AUTO</button>
+        <button class="sec" onclick="syncTime()">Dong bo gio may tinh</button>
+      </div>
+      <div class="sub" id="sched_msg" style="margin-top:6px;color:#86efac"></div>
     </div>
     <div class="btns">
       <button class="sec" onclick="cal('CAL_DRY')">Chot diem KHO (0%)</button>
@@ -939,9 +1132,22 @@ function drawChart(pts){
   plot(pts.map(p=>p.h1), 100, '#38bdf8');
   plot(pts.map(p=>p.s),  100, '#4ade80');
 }
+let cfgLoaded=false, timeSynced=false;
 async function refresh(){
   try{
     const r=await fetch('/api/status'); const d=await r.json();
+    if(!cfgLoaded){
+      cfgLoaded=true;
+      ssid.value=d.ssid||''; staticip.value=d.static_ip||''; gwip.value=d.gw_ip||'192.168.1.1'; mdnshost.value=d.mdns_host||'houseplc';
+      plcip.value=d.plc_ip||'192.168.0.2'; plcport.value=d.plc_port||502;
+      mqtthost.value=d.mqtthost||''; mqtttop.value=d.mqtttop||'plc_house/telemetry'; tgchat.value=d.tgchat||'';
+      s1en.checked=!!d.s1en; s1h.value=d.s1h; s1m.value=d.s1m;
+      s2en.checked=!!d.s2en; s2h.value=d.s2h; s2m.value=d.s2m;
+      sdur.value=d.sdur; ssoil.value=d.ssoil;
+    }
+    if(!d.time_ok && !timeSynced){ timeSynced=true; syncTime(true); }
+    clk.textContent=d.clock||'--:--:--';
+    setPill(p_sched, d.sact?('DANG TUOI THEO LICH ('+d.srem+'s)'):'Cho dung gio ('+(d.s1en?String(d.s1h).padStart(2,'0')+':'+String(d.s1m).padStart(2,'0'):'Tat')+' / '+(d.s2en?String(d.s2h).padStart(2,'0')+':'+String(d.s2m).padStart(2,'0'):'Tat')+')', d.sact?'on':'');
     d1.textContent=d.t1.toFixed(1)+' C / '+d.h1.toFixed(1)+' %'; d1s.textContent=d.dht1_ok?'GPIO4 OK':'LOI/CHUA CAM';
     d2.textContent=d.t2.toFixed(1)+' C / '+d.h2.toFixed(1)+' %'; d2s.textContent=d.dht2_ok?'GPIO18 OK':'LOI/CHUA CAM';
     lx.textContent=d.lux+' lx'; lxs.textContent=d.bh_ok?'I2C 21/22 OK':'LOI/CHUA CAM';
@@ -959,6 +1165,54 @@ async function refresh(){
     setPill(p_light,'Den LED (Q0.3): '+(o&8?'BAT':'TAT'),(o&8)?'on':'');
     setPill(p_float,'Phao CTP5 (I0.0): '+(o&16?'DU NUOC':'CAN NUOC'),(o&16)?'on':'warn');
     setPill(p_alm,'Canh bao: '+alarmText(a),a?'warn':'on');
+    updateCtrlBtns(d);
+  }catch(e){}
+}
+function updateCtrlBtns(d){
+  const o=d.plc_out, isAuto=(o&32)!==0, fan=(o&1)!==0, pump=(o&2)!==0, light=(o&8)!==0, floatOk=(o&16)!==0;
+  btn_auto.className='ctrl'+(isAuto?' active':'');
+  btn_man.className='ctrl'+(!isAuto?' warnbtn':'');
+  btn_fan.className='ctrl'+(fan?' active':'');
+  btn_fan.textContent='Quat 12V (Q0.0): '+(fan?'DANG BAT':'DANG TAT');
+  btn_pump.className='ctrl'+(pump?' active':'');
+  btn_pump.textContent='Bom 12V (Q0.1): '+(pump?'DANG BAT':'DANG TAT')+(floatOk?'':' [Khoa phao]');
+  btn_light.className='ctrl'+(light?' active':'');
+  btn_light.textContent='Den LED 12V (Q0.3): '+(light?'DANG BAT':'DANG TAT');
+}
+async function ctrl(k,v){
+  try{
+    const r=await fetch('/api/ctrl?'+encodeURIComponent(k)+'='+encodeURIComponent(v),{method:'POST'});
+    const d=await r.json();
+    updateCtrlBtns(d);
+    await refresh();
+  }catch(e){}
+}
+async function saveSched(testRun){
+  try{
+    const body=new URLSearchParams({
+      s1en:s1en.checked?'1':'0', s1h:s1h.value, s1m:s1m.value,
+      s2en:s2en.checked?'1':'0', s2h:s2h.value, s2m:s2m.value,
+      sdur:sdur.value, ssoil:ssoil.value, test:testRun?'1':'0'
+    });
+    const r=await fetch('/api/sched',{method:'POST',body});
+    const d=await r.json();
+    sched_msg.textContent=testRun?'Dang tuoi thu trong '+d.sdur+'s (se tu ve AUTO)...':'Da luu lich tuoi vao ESP32!';
+    await refresh();
+  }catch(e){}
+}
+async function stopSched(){
+  try{
+    await fetch('/api/sched?stop=1',{method:'POST'});
+    sched_msg.textContent='Da dung tuoi theo lich va dua ve AUTO.';
+    await refresh();
+  }catch(e){}
+}
+async function syncTime(silent){
+  try{
+    const ep=Math.floor(Date.now()/1000);
+    await fetch('/api/time?epoch='+ep,{method:'POST'});
+    if(!silent) sched_msg.textContent='Da dong bo gio may tinh xuong ESP32!';
+    await refresh();
   }catch(e){}
 }
 async function loadHist(){
@@ -976,13 +1230,8 @@ async function saveCfg(e){
   msg.textContent=await r.text();
   setTimeout(refresh,1500);
 }
-(async()=>{
-  const r=await fetch('/api/status'); const d=await r.json();
-  ssid.value=d.ssid||''; staticip.value=d.static_ip||''; gwip.value=d.gw_ip||'192.168.1.1'; mdnshost.value=d.mdns_host||'houseplc';
-  plcip.value=d.plc_ip||'192.168.0.2'; plcport.value=d.plc_port||502;
-  mqtthost.value=d.mqtthost||''; mqtttop.value=d.mqtttop||'plc_house/telemetry'; tgchat.value=d.tgchat||'';
-})();
-refresh(); loadHist();
+refresh();
+setTimeout(loadHist,400);
 setInterval(refresh,1500);
 setInterval(loadHist,5000);
 </script>
@@ -992,6 +1241,10 @@ setInterval(loadHist,5000);
 void setupWebServer() {
   webServer.on("/", HTTP_GET, []() {
     webServer.send_P(200, "text/html", WEB_HTML);
+  });
+
+  webServer.on("/favicon.ico", HTTP_GET, []() {
+    webServer.send(204, "text/plain", "");
   });
 
   webServer.on("/api/status", HTTP_GET, []() {
@@ -1048,6 +1301,85 @@ void setupWebServer() {
     } else {
       webServer.send(400, "text/plain", "Missing c");
     }
+  });
+
+  webServer.on("/api/ctrl", HTTP_POST, []() {
+    if (webCtrlSeq == 0) {
+      webAutoMode = (plcOutputsReg & 32) != 0;
+      webManFan   = (plcOutputsReg & 1) != 0;
+      webManPump  = (plcOutputsReg & 2) != 0;
+      webManLight = (plcOutputsReg & 8) != 0;
+    }
+    if (webServer.hasArg("mode")) {
+      String m = webServer.arg("mode");
+      if (m == "auto") {
+        webSchedActive = false;
+        webAutoMode = true;
+        webManFan = false;
+        webManPump = false;
+        webManLight = false;
+      } else if (m == "manual") {
+        webAutoMode = false;
+      }
+    }
+    if (webServer.hasArg("dev")) {
+      String dv = webServer.arg("dev");
+      if (dv == "rst") {
+        webAlarmRst = true;
+      } else if (dv == "alloff") {
+        webSchedActive = false;
+        webAutoMode = false;
+        webManFan = false;
+        webManPump = false;
+        webManLight = false;
+      } else {
+        if (dv == "pump") webSchedActive = false;
+        webAutoMode = false;
+        if (dv == "fan")   webManFan   = !webManFan;
+        if (dv == "pump")  webManPump  = !webManPump;
+        if (dv == "light") webManLight = !webManLight;
+      }
+    }
+    webCtrlSeq = (webCtrlSeq >= 15) ? 1 : (uint8_t)(webCtrlSeq + 1);
+    lastPlcPollMs = 0;
+    syncWithPlc();
+    webServer.send(200, "application/json", buildTelemetryJson());
+  });
+
+  webServer.on("/api/time", HTTP_POST, []() {
+    if (webServer.hasArg("epoch")) {
+      long long ep = atoll(webServer.arg("epoch").c_str());
+      if (ep > 1700000000LL) {
+        struct timeval tv;
+        tv.tv_sec = (time_t)ep;
+        tv.tv_usec = 0;
+        settimeofday(&tv, nullptr);
+      }
+    }
+    webServer.send(200, "application/json", buildTelemetryJson());
+  });
+
+  webServer.on("/api/sched", HTTP_POST, []() {
+    if (webServer.hasArg("stop") && webServer.arg("stop") == "1") {
+      stopWebWatering(true);
+      webServer.send(200, "application/json", buildTelemetryJson());
+      return;
+    }
+    if (webServer.hasArg("s1en")) sched1En = (webServer.arg("s1en") == "1");
+    if (webServer.hasArg("s1h"))  sched1Hour = (uint8_t)constrain(webServer.arg("s1h").toInt(), 0, 23);
+    if (webServer.hasArg("s1m"))  sched1Min  = (uint8_t)constrain(webServer.arg("s1m").toInt(), 0, 59);
+    if (webServer.hasArg("s2en")) sched2En = (webServer.arg("s2en") == "1");
+    if (webServer.hasArg("s2h"))  sched2Hour = (uint8_t)constrain(webServer.arg("s2h").toInt(), 0, 23);
+    if (webServer.hasArg("s2m"))  sched2Min  = (uint8_t)constrain(webServer.arg("s2m").toInt(), 0, 59);
+    if (webServer.hasArg("sdur")) schedDurS  = (uint16_t)constrain(webServer.arg("sdur").toInt(), 3, 120);
+    if (webServer.hasArg("ssoil")) schedSoilMax = (uint8_t)constrain(webServer.arg("ssoil").toInt(), 10, 100);
+    lastSchedKey1 = -1;
+    lastSchedKey2 = -1;
+    saveSettings();
+    if (webServer.hasArg("test") && webServer.arg("test") == "1") {
+      startWebWatering(true);
+    }
+    webServer.send(200, "application/json", buildTelemetryJson());
   });
 
   webServer.on("/api/config", HTTP_POST, []() {
@@ -1126,6 +1458,7 @@ void loop() {
   }
 
   syncWithPlc();
+  processWebSchedule();
 
   if (now - lastHistMs >= HIST_INTERVAL_MS) {
     lastHistMs = now;

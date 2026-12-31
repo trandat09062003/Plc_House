@@ -119,7 +119,7 @@ class Program
 
         string dbHmiStruct =
             "DATA_BLOCK \"DB_HMI_House\"\r\n" +
-            "{ S7_Optimized_Access := 'TRUE' }\r\n" +
+            "{ S7_Optimized_Access := 'FALSE' }\r\n" +
             "VERSION : 0.1\r\n" +
             "   STRUCT\r\n" +
             "      AutoMode : Bool := TRUE;\r\n" +
