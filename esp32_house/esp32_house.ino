@@ -112,6 +112,21 @@ int      lastSchedKey1    = -1;
 int      lastSchedKey2    = -1;
 bool     ntpStarted       = false;
 
+// Nguong dieu khien tu dong tren Web (luu Flash NVS, chay qua HR[9])
+bool     customThresh     = false;
+float    thTempOn         = 30.0f;
+float    thTempOff        = 28.0f;
+uint8_t  thSoilLow        = 40;
+uint8_t  thSoilHigh       = 65;
+uint16_t thLuxOn          = 500;
+uint16_t thLuxOff         = 1200;
+bool     webAutoLoop      = true;
+bool     latchFan         = false;
+bool     latchPump        = false;
+bool     latchLight       = false;
+bool     pumpLocked40s    = false;
+unsigned long pumpRunStartMs = 0;
+
 // ==================== RING BUFFER LICH SU (CSV & DO THI) ====================
 const int HIST_CAP = 360; // 360 mau x 10s = 60 phut du lieu
 struct HistSample {
@@ -324,6 +339,13 @@ void loadSettings() {
   sched2Min      = prefs.getUChar("s2m", 0);
   schedDurS      = prefs.getUShort("sdur", 15);
   schedSoilMax   = prefs.getUChar("ssoil", 65);
+  customThresh   = prefs.getBool("cust", false);
+  thTempOn       = prefs.getFloat("t_on", 30.0f);
+  thTempOff      = prefs.getFloat("t_off", 28.0f);
+  thSoilLow      = prefs.getUChar("s_on", 40);
+  thSoilHigh     = prefs.getUChar("s_off", 65);
+  thLuxOn        = prefs.getUShort("l_on", 500);
+  thLuxOff       = prefs.getUShort("l_off", 1200);
   prefs.end();
 }
 
@@ -354,6 +376,13 @@ void saveSettings() {
   prefs.putUChar("s2m", sched2Min);
   prefs.putUShort("sdur", schedDurS);
   prefs.putUChar("ssoil", schedSoilMax);
+  prefs.putBool("cust", customThresh);
+  prefs.putFloat("t_on", thTempOn);
+  prefs.putFloat("t_off", thTempOff);
+  prefs.putUChar("s_on", thSoilLow);
+  prefs.putUChar("s_off", thSoilHigh);
+  prefs.putUShort("l_on", thLuxOn);
+  prefs.putUShort("l_off", thLuxOff);
   prefs.end();
 }
 
@@ -682,9 +711,74 @@ String buildTelemetryJson() {
   json += "\"sdur\":" + String(schedDurS) + ",";
   json += "\"ssoil\":" + String(schedSoilMax) + ",";
   json += "\"sact\":" + String(webSchedActive ? "true" : "false") + ",";
-  json += "\"srem\":" + String(remS);
+  json += "\"srem\":" + String(remS) + ",";
+  json += "\"cust\":" + String(customThresh ? "true" : "false") + ",";
+  json += "\"wauto\":" + String((customThresh && webAutoLoop) ? "true" : "false") + ",";
+  json += "\"ton\":" + String(thTempOn, 1) + ",";
+  json += "\"toff\":" + String(thTempOff, 1) + ",";
+  json += "\"slon\":" + String(thSoilLow) + ",";
+  json += "\"sloff\":" + String(thSoilHigh) + ",";
+  json += "\"lxon\":" + String(thLuxOn) + ",";
+  json += "\"lxoff\":" + String(thLuxOff);
   json += "}";
   return json;
+}
+
+void processWebAutoControl() {
+  if (!plcConnected || webSchedActive || !webAutoLoop) return;
+  if (!customThresh) {
+    if ((plcOutputsReg & 32) == 0 && (!webAutoMode || webCtrlSeq == 0)) {
+      webAutoMode = true;
+      webManFan = false;
+      webManPump = false;
+      webManLight = false;
+      webCtrlSeq = (webCtrlSeq >= 15) ? 1 : (uint8_t)(webCtrlSeq + 1);
+      lastPlcPollMs = 0;
+      syncWithPlc();
+    }
+    return;
+  }
+
+  if (!sensors.dht1Ok) latchFan = false;
+  else if (sensors.temp1 >= thTempOn) latchFan = true;
+  else if (sensors.temp1 <= thTempOff) latchFan = false;
+
+  bool floatOk = (plcOutputsReg & 16) != 0;
+  if (!sensors.soilOk || !floatOk || pumpLocked40s) {
+    latchPump = false;
+    pumpRunStartMs = 0;
+  } else {
+    if (sensors.soilPct <= thSoilLow) latchPump = true;
+    else if (sensors.soilPct >= thSoilHigh) {
+      latchPump = false;
+      pumpRunStartMs = 0;
+    }
+    if (latchPump) {
+      if (pumpRunStartMs == 0) pumpRunStartMs = millis();
+      else if (millis() - pumpRunStartMs >= 40000UL) {
+        latchPump = false;
+        pumpLocked40s = true;
+      }
+    } else {
+      pumpRunStartMs = 0;
+    }
+  }
+
+  if (!sensors.bh1750Ok) latchLight = false;
+  else if (sensors.lux <= thLuxOn) latchLight = true;
+  else if (sensors.lux >= thLuxOff) latchLight = false;
+
+  bool plcNativeAuto = (plcOutputsReg & 32) != 0;
+  if (plcNativeAuto || webCtrlSeq == 0 || webAutoMode ||
+      webManFan != latchFan || webManPump != latchPump || webManLight != latchLight) {
+    webAutoMode = false;
+    webManFan   = latchFan;
+    webManPump  = latchPump;
+    webManLight = latchLight;
+    webCtrlSeq = (webCtrlSeq >= 15) ? 1 : (uint8_t)(webCtrlSeq + 1);
+    lastPlcPollMs = 0;
+    syncWithPlc();
+  }
 }
 
 void startWebWatering(bool ignoreSoilLimit) {
@@ -705,13 +799,18 @@ void startWebWatering(bool ignoreSoilLimit) {
 void stopWebWatering(bool backToAuto) {
   webSchedActive = false;
   if (backToAuto) {
-    webAutoMode = true;
-    webManFan   = false;
-    webManPump  = false;
-    webManLight = false;
-    webCtrlSeq = (webCtrlSeq >= 15) ? 1 : (uint8_t)(webCtrlSeq + 1);
-    lastPlcPollMs = 0;
-    syncWithPlc();
+    webAutoLoop = true;
+    if (customThresh) {
+      processWebAutoControl();
+    } else {
+      webAutoMode = true;
+      webManFan   = false;
+      webManPump  = false;
+      webManLight = false;
+      webCtrlSeq = (webCtrlSeq >= 15) ? 1 : (uint8_t)(webCtrlSeq + 1);
+      lastPlcPollMs = 0;
+      syncWithPlc();
+    }
   }
 }
 
@@ -725,18 +824,18 @@ void processWebSchedule() {
   struct tm t;
   if (!getLocalClock(t)) return;
   int key = t.tm_yday * 1440 + t.tm_hour * 60 + t.tm_min;
-  bool plcAuto = (plcOutputsReg & 32) != 0;
+  bool isAutoNow = ((plcOutputsReg & 32) != 0) || (customThresh && webAutoLoop);
   bool floatOk = (plcOutputsReg & 16) != 0;
   if (sched1En && t.tm_hour == sched1Hour && t.tm_min == sched1Min && key != lastSchedKey1) {
     lastSchedKey1 = key;
-    if (plcConnected && plcAuto && floatOk && sensors.soilPct < schedSoilMax) {
+    if (plcConnected && isAutoNow && floatOk && sensors.soilPct < schedSoilMax) {
       startWebWatering(false);
       return;
     }
   }
   if (sched2En && t.tm_hour == sched2Hour && t.tm_min == sched2Min && key != lastSchedKey2) {
     lastSchedKey2 = key;
-    if (plcConnected && plcAuto && floatOk && sensors.soilPct < schedSoilMax) {
+    if (plcConnected && isAutoNow && floatOk && sensors.soilPct < schedSoilMax) {
       startWebWatering(false);
       return;
     }
@@ -1053,6 +1152,29 @@ const char WEB_HTML[] PROGMEM = R"rawliteral(
       </div>
       <div class="sub" id="sched_msg" style="margin-top:6px;color:#86efac"></div>
     </div>
+    <div class="ctrlbox">
+      <div class="row" style="justify-content:space-between;margin-top:0">
+        <div class="lbl">Cai dat Nguong Tu Dong (Quat / Bom / Den LED)</div>
+        <span class="pill" id="p_thresh" style="margin:0">Mac dinh PLC</span>
+      </div>
+      <div class="row">
+        <label>Quat (C): Bat &gt;=</label><input type="number" step="0.5" id="ton" min="10" max="60" value="30">
+        <label>Tat &lt;=</label><input type="number" step="0.5" id="toff" min="5" max="55" value="28">
+      </div>
+      <div class="row">
+        <label>Bom (Am dat %): Bat &lt;=</label><input type="number" id="slon" min="0" max="95" value="40">
+        <label>Tat &gt;=</label><input type="number" id="sloff" min="5" max="100" value="65">
+      </div>
+      <div class="row">
+        <label>Den (Anh sang Lux): Bat &lt;=</label><input type="number" id="lxon" min="0" max="10000" value="500">
+        <label>Tat &gt;=</label><input type="number" id="lxoff" min="10" max="20000" value="1200">
+      </div>
+      <div class="btns" style="margin-top:6px">
+        <button onclick="saveThresh(0)">Luu &amp; Ap dung Nguong</button>
+        <button class="sec" onclick="saveThresh(1)">Mac dinh PLC (30C / 40% / 500lx)</button>
+      </div>
+      <div class="sub" id="thresh_msg" style="margin-top:6px;color:#86efac"></div>
+    </div>
     <div class="btns">
       <button class="sec" onclick="cal('CAL_DRY')">Chot diem KHO (0%)</button>
       <button class="sec" onclick="cal('CAL_WET')">Chot diem UOT (100%)</button>
@@ -1144,10 +1266,14 @@ async function refresh(){
       s1en.checked=!!d.s1en; s1h.value=d.s1h; s1m.value=d.s1m;
       s2en.checked=!!d.s2en; s2h.value=d.s2h; s2m.value=d.s2m;
       sdur.value=d.sdur; ssoil.value=d.ssoil;
+      ton.value=d.ton; toff.value=d.toff;
+      slon.value=d.slon; sloff.value=d.sloff;
+      lxon.value=d.lxon; lxoff.value=d.lxoff;
     }
     if(!d.time_ok && !timeSynced){ timeSynced=true; syncTime(true); }
     clk.textContent=d.clock||'--:--:--';
     setPill(p_sched, d.sact?('DANG TUOI THEO LICH ('+d.srem+'s)'):'Cho dung gio ('+(d.s1en?String(d.s1h).padStart(2,'0')+':'+String(d.s1m).padStart(2,'0'):'Tat')+' / '+(d.s2en?String(d.s2h).padStart(2,'0')+':'+String(d.s2m).padStart(2,'0'):'Tat')+')', d.sact?'on':'');
+    setPill(p_thresh, d.cust?('Nguong Web: '+d.ton+'/'+d.toff+'C | '+d.slon+'/'+d.sloff+'% | '+d.lxon+'/'+d.lxoff+'lx'):'Mac dinh PLC (30/28C | 40/65% | 500/1200lx)', d.cust?'on':'');
     d1.textContent=d.t1.toFixed(1)+' C / '+d.h1.toFixed(1)+' %'; d1s.textContent=d.dht1_ok?'GPIO4 OK':'LOI/CHUA CAM';
     d2.textContent=d.t2.toFixed(1)+' C / '+d.h2.toFixed(1)+' %'; d2s.textContent=d.dht2_ok?'GPIO18 OK':'LOI/CHUA CAM';
     lx.textContent=d.lux+' lx'; lxs.textContent=d.bh_ok?'I2C 21/22 OK':'LOI/CHUA CAM';
@@ -1159,7 +1285,9 @@ async function refresh(){
     ev_band.textContent=d.inband.toFixed(1)+' %';
     ev_pi.textContent=d.pi_pct+' %'+(d.plc_out&64?' (PI)':' (ON/OFF)');
     const o=d.plc_out, a=d.plc_alm;
-    setPill(p_mode, (o&32?'AUTO':'MANUAL')+(o&128?' [LICH TUOI]':''), (o&32)?'on':'');
+    const isAuto=!!(d.sact || d.wauto || (o&32));
+    const modeTxt=d.sact?'AUTO [TUOI LICH]':(d.wauto?'AUTO (Nguong Web)':((o&32)?'AUTO':'MANUAL'))+(o&128?' [LICH PLC]':'');
+    setPill(p_mode, modeTxt, isAuto?'on':'');
     setPill(p_fan,'Quat (Q0.0): '+(o&1?'BAT':'TAT'),(o&1)?'on':'');
     setPill(p_pump,'Bom (Q0.1): '+(o&2?'BAT':'TAT'),(o&2)?'on':'');
     setPill(p_light,'Den LED (Q0.3): '+(o&8?'BAT':'TAT'),(o&8)?'on':'');
@@ -1169,7 +1297,7 @@ async function refresh(){
   }catch(e){}
 }
 function updateCtrlBtns(d){
-  const o=d.plc_out, isAuto=(o&32)!==0, fan=(o&1)!==0, pump=(o&2)!==0, light=(o&8)!==0, floatOk=(o&16)!==0;
+  const o=d.plc_out, isAuto=!!(d.sact || d.wauto || (o&32)), fan=(o&1)!==0, pump=(o&2)!==0, light=(o&8)!==0, floatOk=(o&16)!==0;
   btn_auto.className='ctrl'+(isAuto?' active':'');
   btn_man.className='ctrl'+(!isAuto?' warnbtn':'');
   btn_fan.className='ctrl'+(fan?' active':'');
@@ -1212,6 +1340,18 @@ async function syncTime(silent){
     const ep=Math.floor(Date.now()/1000);
     await fetch('/api/time?epoch='+ep,{method:'POST'});
     if(!silent) sched_msg.textContent='Da dong bo gio may tinh xuong ESP32!';
+    await refresh();
+  }catch(e){}
+}
+async function saveThresh(rst){
+  try{
+    const body=rst?new URLSearchParams({reset:'1'}):new URLSearchParams({
+      ton:ton.value, toff:toff.value, slon:slon.value, sloff:sloff.value, lxon:lxon.value, lxoff:lxoff.value
+    });
+    const r=await fetch('/api/thresh',{method:'POST',body});
+    const d=await r.json();
+    ton.value=d.ton; toff.value=d.toff; slon.value=d.slon; sloff.value=d.sloff; lxon.value=d.lxon; lxoff.value=d.lxoff;
+    thresh_msg.textContent=rst?'Da khoi phuc nguong mac dinh PLC (30/28C, 40/65%, 500/1200lx).':'Da luu & ap dung nguong moi len PLC!';
     await refresh();
   }catch(e){}
 }
@@ -1314,26 +1454,40 @@ void setupWebServer() {
       String m = webServer.arg("mode");
       if (m == "auto") {
         webSchedActive = false;
-        webAutoMode = true;
-        webManFan = false;
-        webManPump = false;
-        webManLight = false;
+        webAutoLoop = true;
+        pumpLocked40s = false;
+        pumpRunStartMs = 0;
+        if (customThresh) {
+          processWebAutoControl();
+          webServer.send(200, "application/json", buildTelemetryJson());
+          return;
+        } else {
+          webAutoMode = true;
+          webManFan = false;
+          webManPump = false;
+          webManLight = false;
+        }
       } else if (m == "manual") {
+        webAutoLoop = false;
         webAutoMode = false;
       }
     }
     if (webServer.hasArg("dev")) {
       String dv = webServer.arg("dev");
       if (dv == "rst") {
+        pumpLocked40s = false;
+        pumpRunStartMs = 0;
         webAlarmRst = true;
       } else if (dv == "alloff") {
         webSchedActive = false;
+        webAutoLoop = false;
         webAutoMode = false;
         webManFan = false;
         webManPump = false;
         webManLight = false;
       } else {
         if (dv == "pump") webSchedActive = false;
+        webAutoLoop = false;
         webAutoMode = false;
         if (dv == "fan")   webManFan   = !webManFan;
         if (dv == "pump")  webManPump  = !webManPump;
@@ -1343,6 +1497,44 @@ void setupWebServer() {
     webCtrlSeq = (webCtrlSeq >= 15) ? 1 : (uint8_t)(webCtrlSeq + 1);
     lastPlcPollMs = 0;
     syncWithPlc();
+    webServer.send(200, "application/json", buildTelemetryJson());
+  });
+
+  webServer.on("/api/thresh", HTTP_POST, []() {
+    if (webServer.hasArg("reset") && webServer.arg("reset") == "1") {
+      customThresh = false;
+      thTempOn = 30.0f; thTempOff = 28.0f;
+      thSoilLow = 40; thSoilHigh = 65;
+      thLuxOn = 500; thLuxOff = 1200;
+      webAutoLoop = true;
+      webSchedActive = false;
+      pumpLocked40s = false;
+      pumpRunStartMs = 0;
+      webAutoMode = true;
+      webManFan = false; webManPump = false; webManLight = false;
+      saveSettings();
+      webCtrlSeq = (webCtrlSeq >= 15) ? 1 : (uint8_t)(webCtrlSeq + 1);
+      lastPlcPollMs = 0;
+      syncWithPlc();
+      webServer.send(200, "application/json", buildTelemetryJson());
+      return;
+    }
+    if (webServer.hasArg("ton"))   thTempOn   = constrain(webServer.arg("ton").toFloat(), 10.0f, 60.0f);
+    if (webServer.hasArg("toff"))  thTempOff  = constrain(webServer.arg("toff").toFloat(), 5.0f, 55.0f);
+    if (thTempOff >= thTempOn)     thTempOff  = max(5.0f, thTempOn - 0.5f);
+    if (webServer.hasArg("slon"))  thSoilLow  = (uint8_t)constrain(webServer.arg("slon").toInt(), 0, 95);
+    if (webServer.hasArg("sloff")) thSoilHigh = (uint8_t)constrain(webServer.arg("sloff").toInt(), 5, 100);
+    if (thSoilHigh <= thSoilLow)   thSoilHigh = (uint8_t)min(100, (int)thSoilLow + 5);
+    if (webServer.hasArg("lxon"))  thLuxOn    = (uint16_t)constrain(webServer.arg("lxon").toInt(), 0, 10000);
+    if (webServer.hasArg("lxoff")) thLuxOff   = (uint16_t)constrain(webServer.arg("lxoff").toInt(), 10, 20000);
+    if (thLuxOff <= thLuxOn)       thLuxOff   = (uint16_t)min(20000, (int)thLuxOn + 20);
+    customThresh = true;
+    webAutoLoop = true;
+    webSchedActive = false;
+    pumpLocked40s = false;
+    pumpRunStartMs = 0;
+    saveSettings();
+    processWebAutoControl();
     webServer.send(200, "application/json", buildTelemetryJson());
   });
 
@@ -1459,6 +1651,7 @@ void loop() {
 
   syncWithPlc();
   processWebSchedule();
+  processWebAutoControl();
 
   if (now - lastHistMs >= HIST_INTERVAL_MS) {
     lastHistMs = now;
