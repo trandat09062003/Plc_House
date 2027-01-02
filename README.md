@@ -49,7 +49,8 @@ Plc_House/
 ├── plc_s7_1200_house.scl               # Nguồn SCL: DB_Modbus_House, DB_MB_Conn, DB_HMI_House, FB_Greenhouse_Control
 ├── so_do_dau_noi.html                  # Sơ đồ nguyên lý schematic tương tác (mở trình duyệt, có lọc tuyến dây & bản in)
 ├── TiaHouseBuilder.cs                  # Tool C# tạo project TIA Portal V17 tự động
-└── TiaDeploy.cs                        # Tool C# sinh Main [OB1], compile và download xuống PLC qua Openness V17
+├── TiaDeploy.cs                        # Tool C# sinh Main [OB1], compile và download xuống PLC qua Openness V17 (`AUTO` adapter)
+└── doi_mang_khach.bat                  # Script 1-click tự nhận dải Wi-Fi mới & đổi IP PLC thành <Subnet>.200
 ```
 
 ---
@@ -153,9 +154,15 @@ arduino-cli upload -p COM5 --fqbn esp32:esp32:esp32 .\esp32_house
   3. Kiểm tra jumper kênh tương ứng trên bo Relay phải gạt sang **`H` (`HIGH`)**, dây `+12V` phải nối đủ cả **`COM1, COM2, COM3`**, và đúng cực **`+ / -`** của Quạt / Bơm / LED 12V.
 - **Đất rất khô (`<= 40%`) nhưng Bơm không chạy:** Kiểm tra **Phao CTP5 (`I0.0`)** có đang báo `CAN NUOC` không (đèn `.0` hàng `DI a` trên PLC phải sáng xanh khi có nước, và chân `1M` phải nối `0V`).
 - **Quạt Auto không quay dù trời nóng:** Kiểm tra dưới ô `DHT22 #1 (GPIO 4)` trên Web có hiện `GPIO4 OK` hay `LOI/CHUA CAM` (tránh thổi khò nhiệt trực tiếp quá `80°C` làm treo/hỏng cảm biến).
-- **Mang tủ sang chỗ dùng Wi-Fi khác:**
-  - Bắt Wi-Fi **`ESP32-HOUSE-SETUP`** (pass `12345678`) → vào `http://192.168.4.1` → nhập SSID/Password mới (xóa trống ô `IP tĩnh ESP32` để dùng DHCP nếu đổi lớp mạng, rồi vào Web bằng `http://houseplc.local`).
-  - *Lưu ý:* Để ESP32 đọc/ghi được PLC, Router Wi-Fi và dây LAN cắm Switch của PLC + HMI **phải cùng lớp mạng `192.168.1.x`**. Khi mang đi demo, nên dùng 1 Router mini riêng đặt LAN `192.168.1.1` (tên `VIETSET_TECH`) nối thẳng vào Switch tủ điện để cắm là chạy ngay.
+- **Chuyển sang Wi-Fi / mạng nhà khách mới (KHÔNG cần mua thêm Router — giải pháp `0đ`):**
+  1. **Nối dây LAN:** Cắm 1 sợi dây mạng LAN từ Modem Wi-Fi sẵn có của nhà khách vào **Switch 5 cổng `LS1005`** trong tủ.
+  2. **ESP32 (Tự động DHCP + Tự tìm PLC `.200`):**
+     - Từ bản code mới nhất của [esp32_house.ino](esp32_house/esp32_house.ino), ESP32 mặc định chạy **DHCP** (tự nhận đúng lớp mạng của Wi-Fi nhà khách) và tự ghép đuôi **`.200`** của lớp mạng đó làm IP PLC (`Tu dong tim IP PLC (.200 theo mang Wi-Fi hien tai)`).
+     - Bắt Wi-Fi **`ESP32-HOUSE-SETUP`** (`12345678`) → vào `http://192.168.4.1` → điền **Tên Wi-Fi + Mật khẩu nhà khách**, xóa trống ô `IP tĩnh` (hoặc bấm nút **`Che do Tu dong DHCP + PLC (.200)`**) → Lưu, rồi mở lại Web qua **`http://houseplc.local`**.
+  3. **PLC S7-1200 & HMI (chỉ cần đổi nếu nhà khách KHÔNG phải dải `192.168.1.x`):**
+     - *Nếu Modem nhà khách đang là `192.168.1.x` (đa số Viettel/FPT/VNPT):* **Giữ nguyên PLC & HMI, không cần làm gì thêm!**
+     - *Nếu Modem nhà khách là dải khác (ví dụ `192.168.110.x`):* Chạy đúp file [doi_mang_khach.bat](doi_mang_khach.bat) (tự dò dải mạng đang kết nối và gọi `TiaDeploy.exe AUTO 192.168.<X>.200` đổi IP PLC trong 1 click), đồng thời đổi IP HMI sang `192.168.<X>.100` (bật DHCP trên màn hình cảm ứng) và trỏ IP PLC trong EasyBuilder Pro về `192.168.<X>.200`.
+  - *(Tùy chọn thương mại nếu muốn giao ship xa không cần đụng Laptop bao giờ: gắn 1 cục Router Wi-Fi ~200k cố định trong tủ đặt sẵn `192.168.1.1` / `VIETSET_TECH` để cả PLC + HMI + ESP32 giữ nguyên mãi mãi.)*
 
 ---
 

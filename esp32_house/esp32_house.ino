@@ -41,15 +41,16 @@ WiFiClient mqttClient;
 
 String wifiSsid       = "";
 String wifiPass       = "";
-String staticIpStr    = "192.168.1.201";
+String staticIpStr    = "";
 String gatewayIpStr   = "192.168.1.1";
 String subnetMaskStr  = "255.255.255.0";
 String mdnsHost       = "houseplc";
 bool   mdnsStarted    = false;
-String plcIp          = "192.168.0.2";
+String plcIp          = "192.168.1.200";
 uint16_t plcPort      = 502;
 uint8_t plcUnitId     = 1;
 bool plcSyncEnabled   = true;
+bool plcAutoIp        = true;
 
 // Cau hinh IoT tu xa (tuy chon, de trong neu chi chay noi bo)
 String mqttHost       = "";
@@ -320,10 +321,11 @@ void loadSettings() {
   subnetMaskStr  = prefs.getString("subnet", "255.255.255.0");
   mdnsHost       = prefs.getString("mdnshost", "houseplc");
   if (mdnsHost.length() == 0) mdnsHost = "houseplc";
-  plcIp          = prefs.getString("plcip", "192.168.0.2");
+  plcIp          = prefs.getString("plcip", "192.168.1.200");
   plcPort        = prefs.getUShort("plcport", 502);
   plcUnitId      = prefs.getUChar("plcunit", 1);
   plcSyncEnabled = prefs.getBool("plcsync", true);
+  plcAutoIp      = prefs.getBool("plcauto", true);
   soilDryRaw     = prefs.getUShort("soildry", 2550);
   soilWetRaw     = prefs.getUShort("soilwet", 850);
   mqttHost       = prefs.getString("mqtthost", "");
@@ -361,6 +363,7 @@ void saveSettings() {
   prefs.putUShort("plcport", plcPort);
   prefs.putUChar("plcunit", plcUnitId);
   prefs.putBool("plcsync", plcSyncEnabled);
+  prefs.putBool("plcauto", plcAutoIp);
   prefs.putUShort("soildry", soilDryRaw);
   prefs.putUShort("soilwet", soilWetRaw);
   prefs.putString("mqtthost", mqttHost);
@@ -418,6 +421,18 @@ String getClockText() {
   return String(buf);
 }
 
+void syncAutoPlcIp() {
+  if (!plcAutoIp || WiFi.status() != WL_CONNECTED) return;
+  IPAddress ip = WiFi.localIP();
+  if (ip[0] == 0) return;
+  String target = String(ip[0]) + "." + String(ip[1]) + "." + String(ip[2]) + ".200";
+  if (plcIp != target) {
+    plcIp = target;
+    if (plcClient.connected()) plcClient.stop();
+    plcConnected = false;
+  }
+}
+
 void ensureMdnsStarted() {
   if (WiFi.status() != WL_CONNECTED) {
     if (mdnsStarted) {
@@ -427,6 +442,7 @@ void ensureMdnsStarted() {
     return;
   }
   initClockTz();
+  syncAutoPlcIp();
   if (!mdnsStarted && mdnsHost.length() > 0) {
     if (MDNS.begin(mdnsHost.c_str())) {
       MDNS.addService("http", "tcp", 80);
@@ -456,6 +472,7 @@ void startWifiConnection() {
 
 // ==================== MODBUS TCP CLIENT KET NOI S7-1200 ====================
 bool ensurePlcConnected() {
+  syncAutoPlcIp();
   if (plcClient.connected()) {
     plcConnected = true;
     return true;
@@ -681,6 +698,7 @@ String buildTelemetryJson() {
   json += "\"mdns_host\":\"" + mdnsHost + "\",";
   json += "\"plc_ip\":\"" + plcIp + "\",";
   json += "\"plc_port\":" + String(plcPort) + ",";
+  json += "\"plcauto\":" + String(plcAutoIp ? "true" : "false") + ",";
   json += "\"plc_ok\":" + String(plcConnected ? "true" : "false") + ",";
   json += "\"plc_out\":" + String(plcOutputsReg) + ",";
   json += "\"plc_alm\":" + String(plcAlarmsReg) + ",";
@@ -1204,14 +1222,18 @@ const char WEB_HTML[] PROGMEM = R"rawliteral(
         <div><label>IP tinh ESP32 (de trong = DHCP)</label><input id="staticip" placeholder="192.168.1.201"></div>
         <div><label>Gateway / Subnet</label><input id="gwip" placeholder="192.168.1.1"></div>
         <div><label>Ten mien mDNS (.local)</label><input id="mdnshost" placeholder="houseplc"></div>
-        <div><label>IP PLC S7-1200</label><input id="plcip" value="192.168.0.2"></div>
+        <div><label>IP PLC S7-1200</label><input id="plcip" value="192.168.1.200"></div>
         <div><label>Port Modbus TCP</label><input id="plcport" type="number" value="502"></div>
+        <div class="row" style="grid-column:1/-1;margin:0 0 8px"><label><input type="checkbox" id="plcauto" checked> Tu dong tim IP PLC (.200 theo mang Wi-Fi hien tai)</label></div>
         <div><label>MQTT Broker (tuy chon)</label><input id="mqtthost" placeholder="vd: broker.hivemq.com"></div>
         <div><label>MQTT Port / Topic</label><input id="mqtttop" placeholder="plc_house/telemetry"></div>
         <div><label>Telegram Bot Token (tuy chon)</label><input id="tgtok" type="password" placeholder="De trong neu khong doi"></div>
         <div><label>Telegram Chat ID</label><input id="tgchat" placeholder="vd: 123456789"></div>
       </div>
-      <button type="submit">Luu &amp; Ket noi lai</button>
+      <div class="btns" style="margin-top:0">
+        <button type="submit">Luu &amp; Ket noi lai</button>
+        <button type="button" class="sec" onclick="useAutoNet()">Che do Tu dong DHCP + PLC (.200)</button>
+      </div>
     </form>
     <div id="msg" style="margin-top:8px;font-size:.86rem;color:#86efac"></div>
   </div>
@@ -1261,7 +1283,7 @@ async function refresh(){
     if(!cfgLoaded){
       cfgLoaded=true;
       ssid.value=d.ssid||''; staticip.value=d.static_ip||''; gwip.value=d.gw_ip||'192.168.1.1'; mdnshost.value=d.mdns_host||'houseplc';
-      plcip.value=d.plc_ip||'192.168.0.2'; plcport.value=d.plc_port||502;
+      plcip.value=d.plc_ip||'192.168.1.200'; plcport.value=d.plc_port||502; plcauto.checked=(d.plcauto!==false);
       mqtthost.value=d.mqtthost||''; mqtttop.value=d.mqtttop||'plc_house/telemetry'; tgchat.value=d.tgchat||'';
       s1en.checked=!!d.s1en; s1h.value=d.s1h; s1m.value=d.s1m;
       s2en.checked=!!d.s2en; s2h.value=d.s2h; s2m.value=d.s2m;
@@ -1363,12 +1385,17 @@ async function saveCfg(e){
   e.preventDefault();
   const body=new URLSearchParams({
     ssid:ssid.value, pass:pass.value, staticip:staticip.value, gwip:gwip.value, mdnshost:mdnshost.value,
-    plcip:plcip.value, plcport:plcport.value,
+    plcip:plcip.value, plcport:plcport.value, plcauto:plcauto.checked?'1':'0',
     mqtthost:mqtthost.value, mqtttop:mqtttop.value, tgtok:tgtok.value, tgchat:tgchat.value
   });
   const r=await fetch('/api/config',{method:'POST',body});
   msg.textContent=await r.text();
   setTimeout(refresh,1500);
+}
+function useAutoNet(){
+  staticip.value='';
+  plcauto.checked=true;
+  saveCfg(new Event('submit'));
 }
 refresh();
 setTimeout(loadHist,400);
@@ -1587,6 +1614,7 @@ void setupWebServer() {
     }
     if (webServer.hasArg("plcip") && webServer.arg("plcip").length() > 0) plcIp = webServer.arg("plcip");
     if (webServer.hasArg("plcport")) plcPort = (uint16_t)constrain(webServer.arg("plcport").toInt(), 1, 65535);
+    if (webServer.hasArg("plcauto")) plcAutoIp = (webServer.arg("plcauto") == "1");
     if (webServer.hasArg("mqtthost")) mqttHost = webServer.arg("mqtthost");
     if (webServer.hasArg("mqtttop") && webServer.arg("mqtttop").length() > 0) mqttTopic = webServer.arg("mqtttop");
     if (webServer.hasArg("tgtok") && webServer.arg("tgtok").length() > 0) tgToken = webServer.arg("tgtok");

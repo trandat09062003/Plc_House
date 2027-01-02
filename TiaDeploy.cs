@@ -259,10 +259,19 @@ class Program
                     if (pnie != null)
                     {
                         ConfigurationTargetInterface chosenTarget = null;
+                        bool autoIf = ifFilter.Equals("AUTO", StringComparison.OrdinalIgnoreCase);
                         foreach (var pcIf in pnie.PcInterfaces)
                         {
                             Console.WriteLine("   PC_IF: " + pcIf.Name);
-                            if (pcIf.Name.IndexOf(ifFilter, StringComparison.OrdinalIgnoreCase) >= 0)
+                            bool match = autoIf
+                                ? (pcIf.Name.IndexOf("TAP-", StringComparison.OrdinalIgnoreCase) < 0
+                                   && pcIf.Name.IndexOf("WSL", StringComparison.OrdinalIgnoreCase) < 0
+                                   && pcIf.Name.IndexOf("Virtual", StringComparison.OrdinalIgnoreCase) < 0
+                                   && pcIf.Name.IndexOf("Bluetooth", StringComparison.OrdinalIgnoreCase) < 0
+                                   && pcIf.Name.IndexOf("Wi-Fi", StringComparison.OrdinalIgnoreCase) < 0
+                                   && pcIf.Name.IndexOf("Wireless", StringComparison.OrdinalIgnoreCase) < 0)
+                                : (pcIf.Name.IndexOf(ifFilter, StringComparison.OrdinalIgnoreCase) >= 0);
+                            if (match)
                             {
                                 foreach (var ti in pcIf.TargetInterfaces)
                                 {
